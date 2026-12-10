@@ -3487,3 +3487,20 @@ header,
   font-weight: 500;
   margin-top: 16px;
 }
+
+/* ═══════════════════════════ MOBILE NAVBAR DISTRIBUTION ═══════════════════════════ */
+@media (max-width: 880px) {
+  .navbar-container,
+  .nav-container {
+    justify-content: space-between;
+  }
+
+  .navbar-actions,
+  .nav-actions {
+    margin: 0;
+  }
+
+  .nav-toggle {
+    flex-shrink: 0;
+  }
+}
