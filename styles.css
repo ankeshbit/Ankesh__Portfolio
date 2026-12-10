@@ -3540,4 +3540,198 @@ header,
     text-align: center;
     margin: 0 auto;
   }
+
+  /* Experience & Volunteer right panel headers & certificate previews */
+  .exp-card-right {
+    padding: 24px 20px;
+  }
+
+  .exp-header {
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 8px;
+  }
+
+  .exp-title {
+    text-align: center;
+  }
+
+  .exp-duration {
+    justify-content: center;
+  }
+
+  .exp-responsibilities h4,
+  .exp-achievements h4 {
+    text-align: center;
+  }
+
+  .exp-cert-label,
+  .vol-photo-label {
+    justify-content: center;
+    text-align: center;
+  }
+
+  .exp-cert-preview {
+    margin: 0 auto;
+  }
+
+  .vol-photo-wrapper .exp-cert-img {
+    margin: 0 auto;
+  }
+
+  .exp-cert-pdf-thumb {
+    justify-content: center;
+    max-width: 480px;
+    margin: 0 auto;
+  }
+}
+
+/* ═══════════════════════════ MOBILE SECTION CENTERING AUDIT FIXES ═══════════════════════════ */
+@media (max-width: 768px) {
+  /* About Me */
+  .about-buttons .btn {
+    justify-content: center;
+  }
+
+  .about-summary {
+    text-align: center;
+  }
+
+  .mv-card {
+    text-align: center;
+  }
+
+  .mv-icon {
+    margin: 0 auto 16px;
+  }
+
+  .mv-card h3,
+  .mv-card p {
+    text-align: center;
+  }
+
+  /* Education */
+  .edu-card-header {
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 14px;
+  }
+
+  .edu-icon {
+    margin: 0 auto;
+  }
+
+  .edu-degree,
+  .edu-institution {
+    text-align: center;
+  }
+
+  .edu-meta {
+    justify-content: center;
+    text-align: center;
+  }
+
+  .edu-duration {
+    justify-content: center;
+  }
+
+  .edu-highlights h4 {
+    text-align: center;
+  }
+
+  /* Projects */
+  .projects-grid {
+    padding: 20px;
+    gap: 20px;
+  }
+
+  .project-left {
+    align-items: center;
+    text-align: center;
+  }
+
+  .project-title,
+  .project-subtitle,
+  .project-desc {
+    text-align: center;
+  }
+
+  .project-type-badge,
+  .project-github-link {
+    margin-left: auto;
+    margin-right: auto;
+    justify-content: center;
+  }
+
+  .project-tech {
+    justify-content: center;
+  }
+
+  /* Skills */
+  .skill-cat-icon {
+    margin: 0 auto 20px;
+  }
+
+  .skill-category-card h3 {
+    text-align: center;
+  }
+
+  /* Achievements */
+  .ach-content {
+    text-align: center;
+  }
+
+  .ach-badges {
+    justify-content: center;
+  }
+
+  .ach-title,
+  .ach-institution,
+  .ach-desc {
+    text-align: center;
+  }
+
+  /* Contact */
+  .btn-send {
+    align-self: center;
+  }
+
+  .contact-social-grid {
+    align-items: center;
+  }
+
+  .contact-social-row {
+    justify-content: center;
+  }
+}
+
+@media (max-width: 480px) {
+  .edu-card {
+    padding: 24px 18px;
+  }
+
+  .exp-card-right {
+    padding: 20px 16px;
+  }
+
+  .projects-grid {
+    padding: 12px;
+    gap: 16px;
+  }
+
+  .project-card {
+    width: 100%;
+    padding: 24px 18px;
+  }
+
+  .skill-category-card {
+    padding: 24px 18px;
+  }
+
+  .contact-form-panel,
+  .contact-info-panel {
+    padding: 28px 18px;
+  }
 }
