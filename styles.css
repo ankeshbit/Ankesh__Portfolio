@@ -3504,3 +3504,40 @@ header,
     flex-shrink: 0;
   }
 }
+
+/* ═══════════════════════════ MOBILE EXPERIENCE CARD CENTERING ═══════════════════════════ */
+@media (max-width: 880px) {
+  .exp-card {
+    grid-template-columns: 1fr;
+  }
+
+  .exp-card-left {
+    width: 100%;
+    max-width: 100% !important;
+    animation: none !important;
+    opacity: 1 !important;
+    box-sizing: border-box;
+    padding: 28px 24px;
+    display: flex;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+  }
+
+  .exp-company {
+    text-align: center;
+    margin: 0 auto;
+  }
+
+  .exp-type-badge {
+    margin: 0 auto;
+  }
+
+  .exp-location {
+    justify-content: center;
+    text-align: center;
+    margin: 0 auto;
+  }
+}
