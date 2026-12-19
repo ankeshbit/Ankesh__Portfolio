@@ -162,6 +162,9 @@ function renderAuthView(container, mode) {
         <div class="auth-footer">
           Already have an account?
           <a href="/login" id="link-to-login">Sign In</a>
+          <div style="margin-top: 10px;">
+            <a href="/" id="link-back-portfolio" class="auth-back-link">&larr; Back to Portfolio</a>
+          </div>
         </div>
       </div>
     `;
@@ -196,6 +199,9 @@ function renderAuthView(container, mode) {
 
         <div class="auth-footer">
           <a href="/login" id="link-to-login">Back to Sign In</a>
+          <div style="margin-top: 10px;">
+            <a href="/" id="link-back-portfolio" class="auth-back-link">&larr; Back to Portfolio</a>
+          </div>
         </div>
       </div>
     `;
@@ -265,6 +271,9 @@ function renderAuthView(container, mode) {
         <div class="auth-footer">
           Don't have an account?
           <a href="/signup" id="link-to-signup">Create an account</a>
+          <div style="margin-top: 10px;">
+            <a href="/" id="link-back-portfolio" class="auth-back-link">&larr; Back to Portfolio</a>
+          </div>
         </div>
       </div>
     `;
@@ -297,6 +306,15 @@ function bindEvents(container, mode) {
     linkForgot.addEventListener('click', (e) => {
       e.preventDefault();
       if (navigateFn) navigateFn('/forgot-password');
+    });
+  }
+
+  const linkBackPortfolio = container.querySelector('#link-back-portfolio');
+  if (linkBackPortfolio) {
+    linkBackPortfolio.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (navigateFn) navigateFn('/');
     });
   }
 

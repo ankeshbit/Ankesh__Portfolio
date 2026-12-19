@@ -4,6 +4,7 @@ import {
   getDoc,
   setDoc,
   updateDoc,
+  deleteDoc,
   collection,
   getDocs,
   serverTimestamp,
@@ -489,6 +490,138 @@ async function runTests() {
     await test('NEGATIVE: Unauthenticated user cannot list /users or /visits', async () => {
       await assertFails(getDocs(collection(unauthDb, 'users')));
       await assertFails(getDocs(collection(unauthDb, 'visits')));
+    });
+
+    console.log('\n[8. Anonymous Visitor Tracking (No Auth Required, Zero PII & Isolation)]');
+    const anonVisitId = 'anon_0123456789abcdef0123456789abcdef';
+    const anonVisitRef = doc(unauthDb, 'visits', anonVisitId);
+
+    await test('POSITIVE: Anonymous visitor can create a session in /visits with valid anon ID and no PII', async () => {
+      await assertSucceeds(
+        setDoc(anonVisitRef, {
+          sessionId: anonVisitId,
+          isAnonymous: true,
+          startedAt: serverTimestamp(),
+          lastActivityAt: serverTimestamp(),
+          page: '/',
+          pagesVisited: ['/'],
+          sectionsViewed: ['landing'],
+          userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+          referrer: 'direct'
+        })
+      );
+    });
+
+    await test('POSITIVE: Anonymous visitor can append sectionsViewed and pagesVisited on their session', async () => {
+      await assertSucceeds(
+        updateDoc(anonVisitRef, {
+          sectionsViewed: arrayUnion('about', 'projects'),
+          pagesVisited: arrayUnion('/login'),
+          lastActivityAt: serverTimestamp()
+        })
+      );
+    });
+
+    await test('NEGATIVE: Anonymous visitor cannot create visit with weak/predictable ID', async () => {
+      const weakRef = doc(unauthDb, 'visits', 'anon_123');
+      await assertFails(
+        setDoc(weakRef, {
+          sessionId: 'anon_123',
+          isAnonymous: true,
+          startedAt: serverTimestamp(),
+          lastActivityAt: serverTimestamp(),
+          page: '/',
+          pagesVisited: ['/'],
+          sectionsViewed: ['landing'],
+          userAgent: 'Mozilla/5.0',
+          referrer: 'direct'
+        })
+      );
+    });
+
+    await test('NEGATIVE: Anonymous visitor cannot store PII (visitorEmail, visitorName, uid)', async () => {
+      const piiId = 'anon_fedcba9876543210fedcba9876543210';
+      await assertFails(
+        setDoc(doc(unauthDb, 'visits', piiId), {
+          sessionId: piiId,
+          isAnonymous: true,
+          visitorEmail: 'leak@example.com',
+          visitorName: 'Leak User',
+          startedAt: serverTimestamp(),
+          lastActivityAt: serverTimestamp(),
+          page: '/',
+          pagesVisited: ['/'],
+          sectionsViewed: ['landing'],
+          userAgent: 'Mozilla/5.0',
+          referrer: 'direct'
+        })
+      );
+    });
+
+    await test('NEGATIVE: Anonymous visitor cannot read any visit record (including own or authenticated)', async () => {
+      await assertFails(getDoc(anonVisitRef));
+      await assertFails(getDoc(doc(unauthDb, 'visits', 'visit-alice-1')));
+    });
+
+    await test('NEGATIVE: Anonymous visitor cannot read or write /users profiles', async () => {
+      await assertFails(getDoc(doc(unauthDb, 'users', 'alice')));
+      await assertFails(
+        setDoc(doc(unauthDb, 'users', 'anon-fake'), {
+          uid: 'anon-fake',
+          displayName: 'Fake',
+          email: 'fake@example.com',
+          provider: 'email',
+          createdAt: serverTimestamp(),
+          lastLoginAt: serverTimestamp(),
+          loginCount: 1,
+          lastSeenAt: serverTimestamp(),
+          role: 'visitor'
+        })
+      );
+    });
+
+    await test('NEGATIVE: Anonymous visitor cannot update authenticated user visit or tamper with startedAt/sectionsViewed', async () => {
+      await assertFails(
+        updateDoc(doc(unauthDb, 'visits', 'visit-alice-1'), {
+          sectionsViewed: arrayUnion('hacked'),
+          lastActivityAt: serverTimestamp()
+        })
+      );
+      await assertFails(
+        updateDoc(anonVisitRef, {
+          startedAt: serverTimestamp(),
+          lastActivityAt: serverTimestamp()
+        })
+      );
+      await assertFails(
+        updateDoc(anonVisitRef, {
+          sectionsViewed: ['wiped'],
+          lastActivityAt: serverTimestamp()
+        })
+      );
+    });
+
+    await test('NEGATIVE: Anonymous visitor and non-admin user cannot delete or tamper with anonymous visit records', async () => {
+      await assertFails(deleteDoc(anonVisitRef));
+      await assertFails(getDoc(doc(bobDb, 'visits', anonVisitId)));
+      await assertFails(
+        updateDoc(doc(bobDb, 'visits', anonVisitId), {
+          sectionsViewed: arrayUnion('bob-was-here'),
+          lastActivityAt: serverTimestamp()
+        })
+      );
+      await assertFails(deleteDoc(doc(bobDb, 'visits', anonVisitId)));
+    });
+
+    await test('POSITIVE: Admin can list and read anonymous visits alongside authenticated visits', async () => {
+      const adminAnonSnap = await assertSucceeds(getDoc(doc(adminDb, 'visits', anonVisitId)));
+      if (!adminAnonSnap.exists() || adminAnonSnap.data().isAnonymous !== true) {
+        throw new Error('Expected admin to read anonymous visit record.');
+      }
+      const allVisits = await assertSucceeds(getDocs(collection(adminDb, 'visits')));
+      if (allVisits.size < 3) {
+        throw new Error(`Expected >= 3 visit docs for admin, got ${allVisits.size}`);
+      }
     });
 
   } finally {

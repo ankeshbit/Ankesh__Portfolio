@@ -181,6 +181,12 @@ export function renderRecentVisitsTableContent(visits) {
 
   const rows = visits.map(v => {
     const started = formatRelativeTime(v.startedAt);
+    const isAnon = Boolean(v.isAnonymous) || !v.uid;
+    const visitorLabel = isAnon ? 'Anonymous Visitor' : (v.visitorName || 'Visitor');
+    const visitorSubLabel = isAnon ? 'Unauthenticated session' : (v.visitorEmail || 'No email');
+    const pagesLabel = Array.isArray(v.pagesVisited) && v.pagesVisited.length > 0
+      ? v.pagesVisited.join(', ')
+      : (v.page || '/');
     const sections = Array.isArray(v.sectionsViewed) && v.sectionsViewed.length > 0
       ? v.sectionsViewed.map(s => `<span class="badge-count" style="font-size: 0.72rem; padding: 2px 6px;">${escapeHtml(s)}</span>`).join(' ')
       : '—';
@@ -188,11 +194,11 @@ export function renderRecentVisitsTableContent(visits) {
     return `
       <tr>
         <td>
-          <div class="visitor-name">${escapeHtml(v.visitorName || 'Visitor')}</div>
-          <div style="font-size: 0.78rem; color: var(--text-muted);">${escapeHtml(v.visitorEmail || 'No email')}</div>
+          <div class="visitor-name">${escapeHtml(visitorLabel)}</div>
+          <div style="font-size: 0.78rem; color: var(--text-muted);">${escapeHtml(visitorSubLabel)}</div>
         </td>
         <td style="color: var(--gold-400); font-weight: 500;">${escapeHtml(started)}</td>
-        <td>${escapeHtml(v.page || '/')}</td>
+        <td>${escapeHtml(pagesLabel)}</td>
         <td>
           <div style="display: flex; flex-wrap: wrap; gap: 4px;">
             ${sections}

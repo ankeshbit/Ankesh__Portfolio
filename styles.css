@@ -3214,8 +3214,9 @@ ul {
   background: var(--accent);
 }
 
-/* Custom Navbar Resume Button */
-.nav-resume-btn {
+/* Custom Navbar Resume & Sign-In Buttons */
+.nav-resume-btn,
+.nav-signin-btn {
   border: 1px solid var(--accent) !important;
   color: var(--accent) !important;
   background: rgba(212, 168, 83, 0.08) !important;
@@ -3228,16 +3229,19 @@ ul {
   justify-content: center;
   font-size: 0.82rem !important;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
-.nav-resume-btn:hover {
+.nav-resume-btn:hover,
+.nav-signin-btn:hover {
   background: var(--accent) !important;
   color: var(--navy-950) !important;
   box-shadow: 0 4px 15px rgba(212, 168, 83, 0.35);
 }
 
 @media (max-width: 768px) {
-  .nav-resume-btn {
+  .nav-resume-btn,
+  .nav-signin-btn {
     padding: 5px 12px !important;
     font-size: 0.78rem !important;
     width: auto !important;

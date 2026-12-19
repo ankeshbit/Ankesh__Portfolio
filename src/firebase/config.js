@@ -1,6 +1,6 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
-import { getFirestore } from 'firebase/firestore';
+import { getFirestore, connectFirestoreEmulator } from 'firebase/firestore';
 
 /**
  * Firebase Client Configuration
@@ -41,6 +41,11 @@ try {
   }
   auth = getAuth(app);
   db = getFirestore(app);
+  const emulatorHost = import.meta.env?.VITE_FIRESTORE_EMULATOR_HOST;
+  if (import.meta.env?.DEV && emulatorHost) {
+    const [host, portStr] = emulatorHost.split(':');
+    connectFirestoreEmulator(db, host || '127.0.0.1', parseInt(portStr || '8080', 10));
+  }
 } catch (error) {
   console.warn('Firebase initialization warning:', error.message);
 }

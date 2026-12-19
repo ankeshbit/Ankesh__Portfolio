@@ -145,54 +145,171 @@ export async function updateLastSeen(uid) {
   }
 }
 
+export const ANON_SESSION_ID_PATTERN = /^anon_[a-f0-9]{32,64}$/;
+
 /**
- * Create a new visit session record in `visits/{visitId}`
+ * Generate a cryptographically random anonymous session ID
  */
-export async function createVisitRecord(user) {
-  if (!db || !isFirebaseConfigured() || !user) return null;
+export function generateAnonymousSessionId() {
+  const bytes = new Uint8Array(16);
+  if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    throw new Error('Cryptographically secure random generator is unavailable.');
+  }
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  return `anon_${hex}`;
+}
+
+function getSafePage(explicitPage) {
+  const raw = typeof explicitPage === 'string' && explicitPage.trim()
+    ? explicitPage.trim()
+    : (typeof window !== 'undefined' && window.location?.pathname ? window.location.pathname : '/');
+  return raw.substring(0, 256);
+}
+
+function getSafeUserAgent() {
+  return (typeof navigator !== 'undefined' && navigator.userAgent ? navigator.userAgent : '').substring(0, 150);
+}
+
+function getSafeReferrer() {
+  return (typeof document !== 'undefined' && document.referrer ? document.referrer : 'direct').substring(0, 256);
+}
+
+function sanitizeStringList(items, maxLen = 64, maxItems = 20) {
+  const arr = Array.isArray(items) ? items : (typeof items === 'string' ? [items] : []);
+  const unique = [];
+  const seen = new Set();
+  for (const item of arr) {
+    if (typeof item !== 'string') continue;
+    const cleaned = item.trim().substring(0, maxLen);
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    unique.push(cleaned);
+    if (unique.length >= maxItems) break;
+  }
+  return unique;
+}
+
+/**
+ * Build Firestore document payload for an authenticated visitor session
+ */
+export function buildAuthenticatedVisitPayload(user, options = {}) {
+  const page = getSafePage(options.page);
+  const sectionsViewed = sanitizeStringList(options.sections ?? ['landing'], 64, 20);
+  const pagesVisited = sanitizeStringList(options.pages ?? [page], 256, 20);
+
+  return {
+    uid: user.uid,
+    visitorName: (user.displayName || user.email?.split('@')[0] || 'Visitor').substring(0, 256),
+    visitorEmail: (user.email || '').substring(0, 256),
+    startedAt: serverTimestamp(),
+    lastActivityAt: serverTimestamp(),
+    page,
+    pagesVisited: pagesVisited.length ? pagesVisited : [page],
+    sectionsViewed: sectionsViewed.length ? sectionsViewed : ['landing'],
+    userAgent: getSafeUserAgent(),
+    referrer: getSafeReferrer()
+  };
+}
+
+/**
+ * Build Firestore document payload for an anonymous visitor session (strictly no PII)
+ */
+export function buildAnonymousVisitPayload(sessionId, options = {}) {
+  if (typeof sessionId !== 'string' || !ANON_SESSION_ID_PATTERN.test(sessionId)) {
+    throw new Error('Invalid anonymous session ID format.');
+  }
+  const page = getSafePage(options.page);
+  const sectionsViewed = sanitizeStringList(options.sections ?? ['landing'], 64, 20);
+  const pagesVisited = sanitizeStringList(options.pages ?? [page], 256, 20);
+
+  return {
+    sessionId,
+    isAnonymous: true,
+    startedAt: serverTimestamp(),
+    lastActivityAt: serverTimestamp(),
+    page,
+    pagesVisited: pagesVisited.length ? pagesVisited : [page],
+    sectionsViewed,
+    userAgent: getSafeUserAgent(),
+    referrer: getSafeReferrer()
+  };
+}
+
+/**
+ * Create a new visit session record in `visits/{visitId}` for either
+ * authenticated users or anonymous visitors (without requiring Firebase Auth).
+ */
+export async function createVisitRecord(user = null, options = {}) {
+  if (!db || !isFirebaseConfigured()) return null;
 
   try {
-    const visitsCol = collection(db, 'visits');
-    const visitDoc = await addDoc(visitsCol, {
-      uid: user.uid,
-      visitorName: (user.displayName || user.email?.split('@')[0] || 'Visitor').substring(0, 256),
-      visitorEmail: (user.email || '').substring(0, 256),
-      startedAt: serverTimestamp(),
-      lastActivityAt: serverTimestamp(),
-      page: (window.location.pathname || '/').substring(0, 256),
-      sectionsViewed: ['landing'],
-      userAgent: (navigator.userAgent || '').substring(0, 150),
-      referrer: (document.referrer || 'direct').substring(0, 256)
-    });
+    if (user && user.uid) {
+      const visitsCol = collection(db, 'visits');
+      const payload = buildAuthenticatedVisitPayload(user, options);
+      const visitDoc = await addDoc(visitsCol, payload);
+      return visitDoc.id;
+    }
 
-    return visitDoc.id;
+    const sessionId = (typeof options.sessionId === 'string' && ANON_SESSION_ID_PATTERN.test(options.sessionId))
+      ? options.sessionId
+      : generateAnonymousSessionId();
+
+    const visitRef = doc(db, 'visits', sessionId);
+    const payload = buildAnonymousVisitPayload(sessionId, options);
+    await setDoc(visitRef, payload);
+    return sessionId;
   } catch (error) {
-    console.error('Error creating visit record:', error);
+    console.warn('Error creating visit record:', error?.message || error);
     return null;
   }
 }
 
 /**
- * Record activity or section view for an active visit session.
- * Accepts an array of sections or a single section string.
+ * Record activity (section views and/or visited pages) for an active visit session.
+ * Accepts an array/string of sections or an object `{ sections, pages }`.
  */
-export async function updateVisitActivity(visitId, sections) {
-  if (!db || !isFirebaseConfigured() || !visitId || !sections) return;
+export async function updateVisitActivity(visitId, activity) {
+  if (!db || !isFirebaseConfigured() || !visitId || !activity) {
+    return { ok: false, skipped: true };
+  }
 
-  const sectionsArray = (Array.isArray(sections) ? sections : [sections])
-    .filter(s => typeof s === 'string' && s.trim().length > 0)
-    .slice(0, 20);
+  let sectionsInput = [];
+  let pagesInput = [];
 
-  if (!sectionsArray.length) return;
+  if (Array.isArray(activity) || typeof activity === 'string') {
+    sectionsInput = activity;
+  } else if (typeof activity === 'object') {
+    sectionsInput = activity.sections || [];
+    pagesInput = activity.pages || [];
+  }
+
+  const sectionsArray = sanitizeStringList(sectionsInput, 64, 20);
+  const pagesArray = sanitizeStringList(pagesInput, 256, 20);
+
+  if (!sectionsArray.length && !pagesArray.length) {
+    return { ok: false, skipped: true };
+  }
+
+  const updateData = {
+    lastActivityAt: serverTimestamp()
+  };
+
+  if (sectionsArray.length) {
+    updateData.sectionsViewed = arrayUnion(...sectionsArray);
+  }
+  if (pagesArray.length) {
+    updateData.pagesVisited = arrayUnion(...pagesArray);
+  }
 
   try {
     const visitRef = doc(db, 'visits', visitId);
-    await updateDoc(visitRef, {
-      sectionsViewed: arrayUnion(...sectionsArray),
-      lastActivityAt: serverTimestamp()
-    });
+    await updateDoc(visitRef, updateData);
+    return { ok: true };
   } catch (error) {
-    console.warn('Error updating visit activity:', error.message);
+    console.warn('Error updating visit activity:', error?.message || error);
+    return { ok: false, code: error?.code || 'unknown' };
   }
 }
 

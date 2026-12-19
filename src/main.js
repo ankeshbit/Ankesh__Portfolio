@@ -63,22 +63,54 @@ async function handleRoute() {
 
   // If user is NOT authenticated
   if (!currentUser) {
-    stopSmoothScroll();
-    stopVisitorTracking();
-    hidePortfolio();
-    hideAdmin();
-    showAuth();
-
-    if (path === '/signup') {
-      setAuthMode(authContainer, 'signup');
-    } else if (path === '/forgot-password') {
-      setAuthMode(authContainer, 'forgot-password');
-    } else {
-      // Default to /login
-      if (path !== '/login') {
-        window.history.replaceState({}, '', toFullPath('/login'));
-      }
+    if (path === '/admin') {
+      console.warn('Authentication required for /admin. Redirecting to login.');
+      stopSmoothScroll();
+      hidePortfolio();
+      hideAdmin();
+      showAuth();
+      window.history.replaceState({}, '', toFullPath('/login'));
       setAuthMode(authContainer, 'login');
+      startVisitorTracking(null, '/login');
+      return;
+    }
+
+    if (path === '/login' || path === '/signup' || path === '/forgot-password') {
+      stopSmoothScroll();
+      hidePortfolio();
+      hideAdmin();
+      showAuth();
+
+      if (path === '/signup') {
+        setAuthMode(authContainer, 'signup');
+      } else if (path === '/forgot-password') {
+        setAuthMode(authContainer, 'forgot-password');
+      } else {
+        setAuthMode(authContainer, 'login');
+      }
+      startVisitorTracking(null, path);
+      return;
+    }
+
+    // Anonymous visitor viewing the portfolio directly
+    hideAuth();
+    hideAdmin();
+    showPortfolio();
+    startVisitorTracking(null, path);
+    startSmoothScroll();
+
+    if (window.location.hash && window.location.hash.length > 1) {
+      try {
+        const targetId = decodeURIComponent(window.location.hash.slice(1));
+        const targetEl = document.getElementById(targetId);
+        if (targetEl) {
+          setTimeout(() => {
+            scrollToTarget(targetEl);
+          }, 100);
+        }
+      } catch (_) {
+        // Ignore malformed hash
+      }
     }
     return;
   }
@@ -110,7 +142,7 @@ async function handleRoute() {
   hideAuth();
   hideAdmin();
   showPortfolio();
-  startVisitorTracking(currentUser);
+  startVisitorTracking(currentUser, path);
   startSmoothScroll();
 
   // If there's an anchor in the hash, scroll to it smoothly
@@ -163,10 +195,15 @@ export function updateNavbarProfile() {
   if (!navActions) return;
 
   let profileWrapper = document.getElementById('nav-user-profile');
+  const signInBtn = document.getElementById('nav-signin-btn');
+
   if (!currentUser) {
     if (profileWrapper) profileWrapper.remove();
+    if (signInBtn) signInBtn.style.display = 'inline-flex';
     return;
   }
+
+  if (signInBtn) signInBtn.style.display = 'none';
 
   if (!profileWrapper) {
     profileWrapper = document.createElement('div');
