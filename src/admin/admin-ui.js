@@ -3,6 +3,8 @@ import {
   getAdminVisitsStats,
   fetchPaginatedUsers,
   fetchPaginatedVisits,
+  computeSessionTiming,
+  formatDurationMs,
   DEFAULT_USERS_PAGE_SIZE,
   DEFAULT_VISITS_PAGE_SIZE
 } from '../firebase/firestore.js';
@@ -562,7 +564,25 @@ function loadVisitsPage(container, targetPage, cursor, includeTotal = false) {
   });
 }
 
-export function renderRecentVisitsTableContent(visits) {
+function formatEndReasonLabel(reason) {
+  switch (reason) {
+    case 'pagehide':
+    case 'beforeunload':
+      return 'Tab closed / exit';
+    case 'inactivity-timeout':
+      return 'Idle timeout';
+    case 'sign-out':
+      return 'Signed out';
+    case 'navigation':
+      return 'Navigated away';
+    case 'auth-transition':
+      return 'Signed in';
+    default:
+      return 'Ended';
+  }
+}
+
+export function renderRecentVisitsTableContent(visits, timingOptions = {}) {
   if (!visits || visits.length === 0) {
     return `
       <div class="table-state-box">
@@ -572,7 +592,9 @@ export function renderRecentVisitsTableContent(visits) {
   }
 
   const rows = visits.map(v => {
-    const started = formatRelativeTime(v.startedAt);
+    const timing = computeSessionTiming(v, timingOptions);
+    const startedDate = formatDateTime(timing.startMs);
+    const startedRel = formatRelativeTime(v.sessionStart || v.startedAt);
     const isAnon = Boolean(v.isAnonymous) || !v.uid;
     const visitorLabel = isAnon ? 'Anonymous Visitor' : (v.visitorName || 'Visitor');
     const visitorSubLabel = isAnon ? 'Unauthenticated session' : (v.visitorEmail || 'No email');
@@ -583,13 +605,63 @@ export function renderRecentVisitsTableContent(visits) {
       ? v.sectionsViewed.map(s => `<span class="badge-count" style="font-size: 0.72rem; padding: 2px 6px;">${escapeHtml(s)}</span>`).join(' ')
       : '—';
 
+    let endCellHtml;
+    if (timing.state === 'ended') {
+      endCellHtml = `
+        <div>${escapeHtml(formatDateTime(timing.endMs))}</div>
+        <div style="font-size: 0.76rem; color: var(--text-muted);">${escapeHtml(formatEndReasonLabel(timing.reason))}</div>
+      `;
+    } else if (timing.state === 'timed_out') {
+      endCellHtml = `
+        <div>${escapeHtml(formatDateTime(timing.endMs))}</div>
+        <div style="font-size: 0.76rem; color: #fbbf24;">Idle timeout</div>
+      `;
+    } else if (timing.state === 'active') {
+      const lastActRel = formatRelativeTime(v.lastActivityAt || v.sessionStart || v.startedAt);
+      endCellHtml = `
+        <div><span class="session-status-badge active">Active</span></div>
+        <div style="font-size: 0.76rem; color: var(--text-muted);">Last seen ${escapeHtml(lastActRel)}</div>
+      `;
+    } else {
+      endCellHtml = `
+        <div><span class="session-status-badge unavailable">End unavailable</span></div>
+        <div style="font-size: 0.76rem; color: var(--text-muted);">No exit signal</div>
+      `;
+    }
+
+    const formattedDur = formatDurationMs(timing.durationMs);
+    let durationCellHtml;
+    if (timing.state === 'ended') {
+      durationCellHtml = `<span class="badge-count">${escapeHtml(formattedDur ?? '—')}</span>`;
+    } else if (timing.state === 'timed_out') {
+      durationCellHtml = `
+        <div style="font-weight: 600; color: var(--text-primary);">${escapeHtml(formattedDur ? `~${formattedDur}` : 'Unavailable')}</div>
+        <div style="font-size: 0.74rem; color: var(--text-muted);">Active est.</div>
+      `;
+    } else if (timing.state === 'active') {
+      durationCellHtml = `
+        <div style="font-weight: 600; color: #4ade80;">${escapeHtml(formattedDur ? `~${formattedDur}` : 'Ongoing')}</div>
+        <div style="font-size: 0.74rem; color: var(--text-muted);">Ongoing</div>
+      `;
+    } else {
+      durationCellHtml = `
+        <div style="font-weight: 600; color: var(--text-secondary);">${escapeHtml(formattedDur ? `~${formattedDur}` : 'Unavailable')}</div>
+        <div style="font-size: 0.74rem; color: var(--text-muted);">${escapeHtml(formattedDur ? 'Est. to last activity' : 'Cannot determine')}</div>
+      `;
+    }
+
     return `
       <tr>
         <td>
           <div class="visitor-name">${escapeHtml(visitorLabel)}</div>
           <div style="font-size: 0.78rem; color: var(--text-muted);">${escapeHtml(visitorSubLabel)}</div>
         </td>
-        <td style="color: var(--gold-400); font-weight: 500;">${escapeHtml(started)}</td>
+        <td>
+          <div style="color: var(--gold-400); font-weight: 500;">${escapeHtml(startedDate)}</div>
+          <div style="font-size: 0.76rem; color: var(--text-muted);">${escapeHtml(startedRel)}</div>
+        </td>
+        <td>${endCellHtml}</td>
+        <td>${durationCellHtml}</td>
         <td>${escapeHtml(pagesLabel)}</td>
         <td>
           <div style="display: flex; flex-wrap: wrap; gap: 4px;">
@@ -605,7 +677,9 @@ export function renderRecentVisitsTableContent(visits) {
       <thead>
         <tr>
           <th>Visitor</th>
-          <th>Started</th>
+          <th>Session Start</th>
+          <th>Session End</th>
+          <th>Duration</th>
           <th>Page</th>
           <th>Sections Viewed</th>
         </tr>
@@ -831,6 +905,17 @@ function formatRelativeTime(timestamp) {
 
   const d = new Date(ms);
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function formatDateTime(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return '—';
+  const d = new Date(ms);
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
 }
 
 function formatTimestamp(timestamp) {

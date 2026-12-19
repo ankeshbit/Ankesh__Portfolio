@@ -126,7 +126,7 @@ async function handleRoute() {
     // Admin Route Check
     if (isUserAdmin) {
       stopSmoothScroll();
-      stopVisitorTracking();
+      stopVisitorTracking({ endSession: true, reason: 'navigation' });
       hideAuth();
       hidePortfolio();
       showAdmin();
@@ -271,6 +271,7 @@ export function updateNavbarProfile() {
 
   logoutBtn.addEventListener('click', async () => {
     dropdown.classList.remove('open');
+    await stopVisitorTracking({ endSession: true, reason: 'sign-out' });
     await logoutUser();
     navigate('/login');
   });

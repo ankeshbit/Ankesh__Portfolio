@@ -684,6 +684,139 @@ async function runTests() {
       await assertFails(getCountFromServer(collection(unauthDb, 'visits')));
     });
 
+    console.log('\n[10. Session Start, End, and Anti-Overwrite Security Rules]');
+    await test('POSITIVE: Authenticated & anonymous visits accept sessionStart == serverTimestamp() and sessionStatus "active"', async () => {
+      const authSessRef = doc(aliceDb, 'visits', 'visit-alice-timed-1');
+      await assertSucceeds(
+        setDoc(authSessRef, {
+          uid: 'alice',
+          visitorName: 'Alice Visitor',
+          visitorEmail: 'alice@example.com',
+          startedAt: serverTimestamp(),
+          sessionStart: serverTimestamp(),
+          lastActivityAt: serverTimestamp(),
+          sessionStatus: 'active',
+          page: '/',
+          pagesVisited: ['/'],
+          sectionsViewed: ['landing'],
+          userAgent: 'Mozilla/5.0',
+          referrer: 'direct'
+        })
+      );
+
+      const anonTimedId = 'anon_11112222333344445555666677778888';
+      await assertSucceeds(
+        setDoc(doc(unauthDb, 'visits', anonTimedId), {
+          sessionId: anonTimedId,
+          isAnonymous: true,
+          startedAt: serverTimestamp(),
+          sessionStart: serverTimestamp(),
+          lastActivityAt: serverTimestamp(),
+          sessionStatus: 'active',
+          page: '/',
+          pagesVisited: ['/'],
+          sectionsViewed: ['landing'],
+          userAgent: 'Mozilla/5.0',
+          referrer: 'direct'
+        })
+      );
+    });
+
+    await test('NEGATIVE: Pre-setting sessionEnd on create or forging sessionStart timestamp is REJECTED', async () => {
+      const forgedAnonId = 'anon_99998888777766665555444433332222';
+      await assertFails(
+        setDoc(doc(unauthDb, 'visits', forgedAnonId), {
+          sessionId: forgedAnonId,
+          isAnonymous: true,
+          startedAt: serverTimestamp(),
+          sessionStart: Timestamp.fromDate(new Date('2020-01-01T00:00:00Z')),
+          lastActivityAt: serverTimestamp(),
+          sessionStatus: 'active',
+          page: '/',
+          pagesVisited: ['/'],
+          sectionsViewed: ['landing'],
+          userAgent: 'Mozilla/5.0',
+          referrer: 'direct'
+        })
+      );
+      await assertFails(
+        setDoc(doc(unauthDb, 'visits', forgedAnonId), {
+          sessionId: forgedAnonId,
+          isAnonymous: true,
+          startedAt: serverTimestamp(),
+          sessionStart: serverTimestamp(),
+          lastActivityAt: serverTimestamp(),
+          sessionEnd: serverTimestamp(),
+          sessionStatus: 'ended',
+          page: '/',
+          pagesVisited: ['/'],
+          sectionsViewed: ['landing'],
+          userAgent: 'Mozilla/5.0',
+          referrer: 'direct'
+        })
+      );
+    });
+
+    await test('POSITIVE & NEGATIVE: Session can end ONCE with serverTimestamp(), and completed sessions cannot be overwritten', async () => {
+      const anonTimedId = 'anon_11112222333344445555666677778888';
+      const anonTimedRef = doc(unauthDb, 'visits', anonTimedId);
+
+      // Forged past sessionEnd is rejected
+      await assertFails(
+        updateDoc(anonTimedRef, {
+          sessionEnd: Timestamp.fromDate(new Date('2020-01-01T00:00:00Z')),
+          lastActivityAt: serverTimestamp(),
+          sessionStatus: 'ended',
+          sessionEndReason: 'pagehide'
+        })
+      );
+
+      // Valid serverTimestamp end succeeds
+      await assertSucceeds(
+        updateDoc(anonTimedRef, {
+          sessionEnd: serverTimestamp(),
+          lastActivityAt: serverTimestamp(),
+          sessionStatus: 'ended',
+          sessionEndReason: 'pagehide'
+        })
+      );
+
+      // Duplicate / overwrite attempt on completed anonymous session is REJECTED
+      await assertFails(
+        updateDoc(anonTimedRef, {
+          sessionEnd: serverTimestamp(),
+          lastActivityAt: serverTimestamp(),
+          sessionStatus: 'timed_out',
+          sessionEndReason: 'inactivity-timeout'
+        })
+      );
+      await assertFails(
+        updateDoc(anonTimedRef, {
+          sectionsViewed: arrayUnion('tampered'),
+          lastActivityAt: serverTimestamp()
+        })
+      );
+
+      // Authenticated session ends once and blocks overwrites
+      const authSessRef = doc(aliceDb, 'visits', 'visit-alice-timed-1');
+      await assertSucceeds(
+        updateDoc(authSessRef, {
+          sessionEnd: serverTimestamp(),
+          lastActivityAt: serverTimestamp(),
+          sessionStatus: 'timed_out',
+          sessionEndReason: 'inactivity-timeout'
+        })
+      );
+      await assertFails(
+        updateDoc(authSessRef, {
+          sessionEnd: serverTimestamp(),
+          lastActivityAt: serverTimestamp(),
+          sessionStatus: 'ended',
+          sessionEndReason: 'pagehide'
+        })
+      );
+    });
+
   } finally {
     await testEnv.cleanup();
   }

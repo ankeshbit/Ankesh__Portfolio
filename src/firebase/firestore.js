@@ -192,6 +192,149 @@ function sanitizeStringList(items, maxLen = 64, maxItems = 20) {
   return unique;
 }
 
+function readPositiveIntConfig(key, fallback) {
+  try {
+    const raw = typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env[key] : undefined;
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.floor(parsed);
+    }
+  } catch (_) {
+    // Ignore environment access issues outside Vite
+  }
+  return fallback;
+}
+
+export const DEFAULT_INACTIVITY_TIMEOUT_MS = readPositiveIntConfig('VITE_SESSION_INACTIVITY_TIMEOUT_MS', 15 * 60 * 1000);
+export const SESSION_END_REASONS = new Set([
+  'pagehide',
+  'beforeunload',
+  'inactivity-timeout',
+  'navigation',
+  'sign-out',
+  'auth-transition',
+  'session-end'
+]);
+
+/**
+ * Safely convert Firestore Timestamp, Date, ISO string, or epoch ms to epoch milliseconds.
+ */
+export function toMillisSafe(ts) {
+  if (!ts) return null;
+  if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
+  if (ts instanceof Date) return Number.isFinite(ts.getTime()) ? ts.getTime() : null;
+  if (typeof ts.toMillis === 'function') return ts.toMillis();
+  if (typeof ts.seconds === 'number') {
+    const ns = typeof ts.nanoseconds === 'number' ? ts.nanoseconds : 0;
+    return ts.seconds * 1000 + Math.floor(ns / 1e6);
+  }
+  if (typeof ts === 'string') {
+    const parsed = Date.parse(ts);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+/**
+ * Format duration in milliseconds into a concise human-readable string.
+ */
+export function formatDurationMs(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) {
+    return null;
+  }
+  if (ms === 0) return '0s';
+  if (ms < 1000) return '< 1s';
+
+  const totalSeconds = Math.floor(ms / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+
+  if (hours > 0) {
+    return `${hours}h ${minutes}m ${seconds}s`;
+  }
+  if (minutes > 0) {
+    return `${minutes}m ${seconds}s`;
+  }
+  return `${seconds}s`;
+}
+
+/**
+ * Derive reliable session timing and status from Firestore server timestamps.
+ * Never claims an exact duration when end time is unavailable or timed out due to idle inactivity.
+ */
+export function computeSessionTiming(visit, options = {}) {
+  const nowMs = typeof options.nowMs === 'number' && Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const inactivityTimeoutMs = typeof options.inactivityTimeoutMs === 'number' && options.inactivityTimeoutMs > 0
+    ? options.inactivityTimeoutMs
+    : DEFAULT_INACTIVITY_TIMEOUT_MS;
+
+  const startMs = toMillisSafe(visit?.sessionStart) ?? toMillisSafe(visit?.startedAt);
+  const endMs = toMillisSafe(visit?.sessionEnd);
+  const lastActivityMs = toMillisSafe(visit?.lastActivityAt);
+  const endReason = typeof visit?.sessionEndReason === 'string' ? visit.sessionEndReason : null;
+  const status = typeof visit?.sessionStatus === 'string' ? visit.sessionStatus : null;
+
+  if (endMs !== null) {
+    if (endReason === 'inactivity-timeout' || status === 'timed_out') {
+      const estActiveMs = (startMs !== null && lastActivityMs !== null)
+        ? Math.max(0, lastActivityMs - startMs)
+        : null;
+      return {
+        state: 'timed_out',
+        startMs,
+        endMs,
+        lastActivityMs,
+        durationMs: estActiveMs,
+        isExact: false,
+        reason: endReason || 'inactivity-timeout'
+      };
+    }
+
+    const durationMs = startMs !== null ? Math.max(0, endMs - startMs) : null;
+    return {
+      state: 'ended',
+      startMs,
+      endMs,
+      lastActivityMs,
+      durationMs,
+      isExact: durationMs !== null,
+      reason: endReason || 'session-end'
+    };
+  }
+
+  const refMs = lastActivityMs ?? startMs;
+  const idleElapsedMs = refMs !== null ? Math.max(0, nowMs - refMs) : null;
+
+  if (idleElapsedMs !== null && idleElapsedMs <= inactivityTimeoutMs) {
+    const activeSoFarMs = (startMs !== null && lastActivityMs !== null)
+      ? Math.max(0, lastActivityMs - startMs)
+      : (startMs !== null ? Math.max(0, nowMs - startMs) : null);
+    return {
+      state: 'active',
+      startMs,
+      endMs: null,
+      lastActivityMs,
+      durationMs: activeSoFarMs,
+      isExact: false,
+      reason: null
+    };
+  }
+
+  const estActiveMs = (startMs !== null && lastActivityMs !== null && lastActivityMs > startMs)
+    ? (lastActivityMs - startMs)
+    : null;
+  return {
+    state: 'end_unavailable',
+    startMs,
+    endMs: null,
+    lastActivityMs,
+    durationMs: estActiveMs,
+    isExact: false,
+    reason: 'end-unavailable'
+  };
+}
+
 /**
  * Build Firestore document payload for an authenticated visitor session
  */
@@ -205,7 +348,9 @@ export function buildAuthenticatedVisitPayload(user, options = {}) {
     visitorName: (user.displayName || user.email?.split('@')[0] || 'Visitor').substring(0, 256),
     visitorEmail: (user.email || '').substring(0, 256),
     startedAt: serverTimestamp(),
+    sessionStart: serverTimestamp(),
     lastActivityAt: serverTimestamp(),
+    sessionStatus: 'active',
     page,
     pagesVisited: pagesVisited.length ? pagesVisited : [page],
     sectionsViewed: sectionsViewed.length ? sectionsViewed : ['landing'],
@@ -229,7 +374,9 @@ export function buildAnonymousVisitPayload(sessionId, options = {}) {
     sessionId,
     isAnonymous: true,
     startedAt: serverTimestamp(),
+    sessionStart: serverTimestamp(),
     lastActivityAt: serverTimestamp(),
+    sessionStatus: 'active',
     page,
     pagesVisited: pagesVisited.length ? pagesVisited : [page],
     sectionsViewed,
@@ -268,8 +415,8 @@ export async function createVisitRecord(user = null, options = {}) {
 }
 
 /**
- * Record activity (section views and/or visited pages) for an active visit session.
- * Accepts an array/string of sections or an object `{ sections, pages }`.
+ * Record activity (section views, visited pages, or touch) for an active visit session.
+ * Accepts an array/string of sections or an object `{ sections, pages, touch }`.
  */
 export async function updateVisitActivity(visitId, activity) {
   if (!db || !isFirebaseConfigured() || !visitId || !activity) {
@@ -278,18 +425,20 @@ export async function updateVisitActivity(visitId, activity) {
 
   let sectionsInput = [];
   let pagesInput = [];
+  let touchOnly = false;
 
   if (Array.isArray(activity) || typeof activity === 'string') {
     sectionsInput = activity;
   } else if (typeof activity === 'object') {
     sectionsInput = activity.sections || [];
     pagesInput = activity.pages || [];
+    touchOnly = Boolean(activity.touch);
   }
 
   const sectionsArray = sanitizeStringList(sectionsInput, 64, 20);
   const pagesArray = sanitizeStringList(pagesInput, 256, 20);
 
-  if (!sectionsArray.length && !pagesArray.length) {
+  if (!sectionsArray.length && !pagesArray.length && !touchOnly) {
     return { ok: false, skipped: true };
   }
 
@@ -309,7 +458,100 @@ export async function updateVisitActivity(visitId, activity) {
     await updateDoc(visitRef, updateData);
     return { ok: true };
   } catch (error) {
-    console.warn('Error updating visit activity:', error?.message || error);
+    console.warn('Error updating visit activity:', error?.code || error?.message || error);
+    return { ok: false, code: error?.code || 'unknown' };
+  }
+}
+
+function getFirestoreCommitEndpoint(projectId) {
+  const emulatorHost = (typeof import.meta !== 'undefined' && import.meta.env?.DEV && import.meta.env?.VITE_FIRESTORE_EMULATOR_HOST)
+    ? String(import.meta.env.VITE_FIRESTORE_EMULATOR_HOST).trim()
+    : '';
+  const baseUrl = emulatorHost
+    ? `http://${emulatorHost}`
+    : 'https://firestore.googleapis.com';
+  return `${baseUrl}/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents:commit`;
+}
+
+/**
+ * Mark an active visit session as ended with a server-authoritative `sessionEnd` timestamp.
+ * Uses `fetch(..., { keepalive: true })` during tab unload when available so updates survive tab close.
+ */
+export async function endVisitRecord(visitId, options = {}) {
+  if (!visitId || typeof visitId !== 'string') {
+    return { ok: false, skipped: true };
+  }
+
+  const safeReason = SESSION_END_REASONS.has(options.reason) ? options.reason : 'session-end';
+  const sessionStatus = safeReason === 'inactivity-timeout' ? 'timed_out' : 'ended';
+  const isAnonVisit = ANON_SESSION_ID_PATTERN.test(visitId);
+  const authToken = typeof options.authToken === 'string' && options.authToken ? options.authToken : null;
+
+  // Keepalive REST commit fallback during pagehide/unload so request survives tab teardown
+  if (options.keepalive && !options.db && typeof fetch === 'function' && isFirebaseConfigured()) {
+    const projectId = typeof import.meta !== 'undefined' ? import.meta.env?.VITE_FIREBASE_PROJECT_ID : null;
+    if (projectId && (isAnonVisit || authToken)) {
+      try {
+        const docName = `projects/${projectId}/databases/(default)/documents/visits/${visitId}`;
+        const headers = { 'Content-Type': 'application/json' };
+        if (authToken && !isAnonVisit) {
+          headers.Authorization = `Bearer ${authToken}`;
+        }
+        const response = await fetch(getFirestoreCommitEndpoint(projectId), {
+          method: 'POST',
+          headers,
+          keepalive: true,
+          body: JSON.stringify({
+            writes: [
+              {
+                update: {
+                  name: docName,
+                  fields: {
+                    sessionStatus: { stringValue: sessionStatus },
+                    sessionEndReason: { stringValue: safeReason }
+                  }
+                },
+                updateMask: {
+                  fieldPaths: ['sessionStatus', 'sessionEndReason']
+                },
+                currentDocument: {
+                  exists: true
+                },
+                updateTransforms: [
+                  { fieldPath: 'sessionEnd', setToServerValue: 'REQUEST_TIME' },
+                  { fieldPath: 'lastActivityAt', setToServerValue: 'REQUEST_TIME' }
+                ]
+              }
+            ]
+          })
+        });
+        if (response && response.ok) {
+          return { ok: true, via: 'keepalive', reason: safeReason, status: sessionStatus };
+        }
+      } catch (_) {
+        // Fall through to standard updateDoc if keepalive fetch fails synchronously
+      }
+    }
+  }
+
+  let targetDb;
+  try {
+    targetDb = resolveFirestoreDb(options.db);
+  } catch (_) {
+    return { ok: false, skipped: true };
+  }
+
+  try {
+    const visitRef = doc(targetDb, 'visits', visitId);
+    await updateDoc(visitRef, {
+      sessionEnd: serverTimestamp(),
+      lastActivityAt: serverTimestamp(),
+      sessionStatus,
+      sessionEndReason: safeReason
+    });
+    return { ok: true, via: 'sdk', reason: safeReason, status: sessionStatus };
+  } catch (error) {
+    console.warn('Notice ending visit record:', error?.code || 'unknown');
     return { ok: false, code: error?.code || 'unknown' };
   }
 }

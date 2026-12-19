@@ -64,9 +64,13 @@ service cloud.firestore {
       return isAuthenticated()
         && !('isAnonymous' in data)
         && !('sessionId' in data)
-        && data.keys().hasOnly(['uid', 'visitorName', 'visitorEmail', 'startedAt', 'lastActivityAt', 'page', 'pagesVisited', 'sectionsViewed', 'userAgent', 'referrer'])
+        && !('sessionEnd' in data)
+        && !('sessionEndReason' in data)
+        && data.keys().hasOnly(['uid', 'visitorName', 'visitorEmail', 'startedAt', 'sessionStart', 'lastActivityAt', 'sessionStatus', 'page', 'pagesVisited', 'sectionsViewed', 'userAgent', 'referrer'])
         && 'uid' in data && data.uid == request.auth.uid
         && 'startedAt' in data && data.startedAt == request.time
+        && (!('sessionStart' in data) || data.sessionStart == request.time)
+        && (!('sessionStatus' in data) || data.sessionStatus == 'active')
         && 'lastActivityAt' in data && data.lastActivityAt is timestamp
         && 'visitorName' in data && data.visitorName is string && data.visitorName.size() <= 256
         && 'visitorEmail' in data && data.visitorEmail is string && data.visitorEmail.size() <= 256
@@ -80,10 +84,14 @@ service cloud.firestore {
     function isValidAnonymousVisitCreate(visitId, data) {
       return !isAuthenticated()
         && isValidAnonymousVisitId(visitId)
-        && data.keys().hasOnly(['sessionId', 'isAnonymous', 'startedAt', 'lastActivityAt', 'page', 'pagesVisited', 'sectionsViewed', 'userAgent', 'referrer'])
+        && !('sessionEnd' in data)
+        && !('sessionEndReason' in data)
+        && data.keys().hasOnly(['sessionId', 'isAnonymous', 'startedAt', 'sessionStart', 'lastActivityAt', 'sessionStatus', 'page', 'pagesVisited', 'sectionsViewed', 'userAgent', 'referrer'])
         && 'isAnonymous' in data && data.isAnonymous == true
         && 'sessionId' in data && data.sessionId is string && data.sessionId == visitId
         && 'startedAt' in data && data.startedAt == request.time
+        && (!('sessionStart' in data) || data.sessionStart == request.time)
+        && (!('sessionStatus' in data) || data.sessionStatus == 'active')
         && 'lastActivityAt' in data && data.lastActivityAt == request.time
         && 'page' in data && data.page is string && data.page.size() <= 256
         && 'pagesVisited' in data && data.pagesVisited is list && data.pagesVisited.size() >= 1 && data.pagesVisited.size() <= 20
@@ -92,12 +100,26 @@ service cloud.firestore {
         && 'referrer' in data && data.referrer is string && data.referrer.size() <= 256;
     }
 
+    function isValidSessionEndTransition(newData, oldData) {
+      return (
+        !('sessionEnd' in newData.diff(oldData).affectedKeys())
+        && !('sessionStatus' in newData.diff(oldData).affectedKeys())
+        && !('sessionEndReason' in newData.diff(oldData).affectedKeys())
+      ) || (
+        'sessionEnd' in newData && newData.sessionEnd == request.time
+        && 'sessionStatus' in newData && newData.sessionStatus in ['ended', 'timed_out']
+        && 'sessionEndReason' in newData && newData.sessionEndReason in ['pagehide', 'beforeunload', 'inactivity-timeout', 'navigation', 'sign-out', 'auth-transition', 'session-end']
+      );
+    }
+
     function isValidAuthenticatedVisitUpdate(newData, oldData) {
       return oldData != null
         && isAuthenticated()
         && 'uid' in oldData
         && oldData.uid == request.auth.uid
-        && newData.diff(oldData).affectedKeys().hasOnly(['sectionsViewed', 'pagesVisited', 'lastActivityAt'])
+        && !('sessionEnd' in oldData)
+        && newData.diff(oldData).affectedKeys().hasOnly(['sectionsViewed', 'pagesVisited', 'lastActivityAt', 'sessionEnd', 'sessionStatus', 'sessionEndReason'])
+        && isValidSessionEndTransition(newData, oldData)
         && (!('sectionsViewed' in newData.diff(oldData).affectedKeys()) || ('sectionsViewed' in newData && newData.sectionsViewed is list && newData.sectionsViewed.size() <= 20))
         && (!('pagesVisited' in newData.diff(oldData).affectedKeys()) || ('pagesVisited' in newData && newData.pagesVisited is list && newData.pagesVisited.size() <= 20))
         && 'lastActivityAt' in newData
@@ -111,8 +133,10 @@ service cloud.firestore {
         && 'isAnonymous' in oldData && oldData.isAnonymous == true
         && !('uid' in oldData)
         && 'sessionId' in oldData && oldData.sessionId == visitId
-        && newData.diff(oldData).affectedKeys().hasOnly(['sectionsViewed', 'pagesVisited', 'lastActivityAt'])
-        && newData.keys().hasOnly(['sessionId', 'isAnonymous', 'startedAt', 'lastActivityAt', 'page', 'pagesVisited', 'sectionsViewed', 'userAgent', 'referrer'])
+        && !('sessionEnd' in oldData)
+        && newData.diff(oldData).affectedKeys().hasOnly(['sectionsViewed', 'pagesVisited', 'lastActivityAt', 'sessionEnd', 'sessionStatus', 'sessionEndReason'])
+        && newData.keys().hasOnly(['sessionId', 'isAnonymous', 'startedAt', 'sessionStart', 'lastActivityAt', 'sessionStatus', 'sessionEnd', 'sessionEndReason', 'page', 'pagesVisited', 'sectionsViewed', 'userAgent', 'referrer'])
+        && isValidSessionEndTransition(newData, oldData)
         && (!('sectionsViewed' in newData.diff(oldData).affectedKeys()) || (
           'sectionsViewed' in newData
           && newData.sectionsViewed is list
