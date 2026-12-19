@@ -153,15 +153,15 @@ export function subscribeToAuth(callback) {
 
 /**
  * Check if the user is an admin
- * Verifies custom claims (token.admin === true) and fallback configured admin email
+ * Verifies Firebase custom claims (token.admin === true)
  */
 export async function checkIsAdmin(user) {
   if (!user) return false;
   try {
     const tokenResult = await user.getIdTokenResult(true);
-    return Boolean(tokenResult.claims && tokenResult.claims.admin === true);
+    return Boolean(tokenResult?.claims && tokenResult.claims.admin === true);
   } catch (err) {
-    console.warn('Error reading user token claims:', err);
+    console.warn('Error reading user token claims:', err?.code || 'unknown');
     return false;
   }
 }

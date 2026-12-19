@@ -3,7 +3,8 @@ import './auth/auth-styles.css';
 import { subscribeToAuth, logoutUser, checkIsAdmin } from './firebase/auth.js';
 import { isFirebaseConfigured } from './firebase/config.js';
 import { initAuthUI, setAuthMode, signupInProgress } from './auth/auth-ui.js';
-import { initAdminUI, loadAndRenderAdmin } from './admin/admin-ui.js';
+import { createAuthSessionController } from './auth/auth-session.js';
+import { initAdminUI, loadAndRenderAdmin, clearAdminUI } from './admin/admin-ui.js';
 import { startVisitorTracking, stopVisitorTracking } from './tracking/tracker.js';
 import { syncUserProfileOncePerSession } from './firebase/firestore.js';
 import { startSmoothScroll, stopSmoothScroll, scrollToTarget } from './scroll/smooth-scroll.js';
@@ -19,9 +20,82 @@ const navLinks = document.getElementById('navLinks');
 // Application State
 const appStartTime = Date.now();
 const MIN_LOADING_TIME = 900; // ms to ensure smooth pencil animation playback
-let currentUser = null;
-let isUserAdmin = false;
-let isInitialAuthResolved = false;
+
+function dismissInitialLoadingScreen() {
+  const elapsed = Date.now() - appStartTime;
+  const remainingDelay = Math.max(0, MIN_LOADING_TIME - elapsed);
+
+  setTimeout(() => {
+    if (loadingScreen) {
+      loadingScreen.classList.add('hidden');
+      setTimeout(() => {
+        loadingScreen.remove();
+      }, 500);
+    }
+  }, remainingDelay);
+}
+
+let permissionLoaderEl = null;
+
+function showAdminPermissionLoading() {
+  if (!permissionLoaderEl) {
+    permissionLoaderEl = document.createElement('div');
+    permissionLoaderEl.className = 'admin-permission-loader';
+    permissionLoaderEl.setAttribute('role', 'status');
+    permissionLoaderEl.setAttribute('aria-live', 'polite');
+    permissionLoaderEl.style.cssText = `
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      padding: 24px;
+      color: var(--text-secondary, #a3b1d9);
+      text-align: center;
+      position: relative;
+      z-index: 100;
+    `;
+    permissionLoaderEl.innerHTML = `
+      <div class="spinner spinner-light" style="width: 32px; height: 32px; border-width: 3px;"></div>
+      <p style="margin: 0; font-size: 0.95rem; font-weight: 500;">Verifying administrator permissions...</p>
+    `;
+  }
+  if (!permissionLoaderEl.isConnected && document.body) {
+    document.body.appendChild(permissionLoaderEl);
+  }
+}
+
+function hideAdminPermissionLoading() {
+  if (permissionLoaderEl && permissionLoaderEl.isConnected) {
+    permissionLoaderEl.remove();
+  }
+}
+
+const authController = createAuthSessionController({
+  checkIsAdminFn: checkIsAdmin,
+  onClearAdminUI: () => {
+    hideAdmin();
+    clearAdminUI(adminContainer);
+  },
+  onStateChange: () => {
+    updateNavbarProfile();
+  },
+  onRouteNeeded: () => {
+    handleRoute();
+  },
+  onSyncProfile: (user) => {
+    if (!signupInProgress) {
+      return syncUserProfileOncePerSession(user).catch(err => {
+        console.warn('Sync profile notice:', err.message);
+      });
+    }
+    return null;
+  },
+  onInitialAuthResolved: () => {
+    dismissInitialLoadingScreen();
+  }
+});
 
 // Base path resolution for subpath deployment
 const RAW_BASE = (import.meta.env.BASE_URL || '/').replace(/\/$/, '');
@@ -57,17 +131,25 @@ export function navigate(path, replace = false) {
  */
 async function handleRoute() {
   const path = getAppRoute();
+  const authState = authController.getState();
 
-  // If initial auth is still checking, do nothing yet
-  if (!isInitialAuthResolved) return;
+  // If initial auth (and initial admin check for signed-in users) is still resolving, keep initial loader active
+  if (!authState.isInitialAuthResolved) return;
+
+  const { currentUser, isUserAdmin, isCheckingAdmin } = authState;
+
+  if (!(path === '/admin' && isCheckingAdmin)) {
+    hideAdminPermissionLoading();
+  }
 
   // If user is NOT authenticated
   if (!currentUser) {
+    hideAdmin();
+    clearAdminUI(adminContainer);
     if (path === '/admin') {
       console.warn('Authentication required for /admin. Redirecting to login.');
       stopSmoothScroll();
       hidePortfolio();
-      hideAdmin();
       showAuth();
       window.history.replaceState({}, '', toFullPath('/login'));
       setAuthMode(authContainer, 'login');
@@ -78,7 +160,6 @@ async function handleRoute() {
     if (path === '/login' || path === '/signup' || path === '/forgot-password') {
       stopSmoothScroll();
       hidePortfolio();
-      hideAdmin();
       showAuth();
 
       if (path === '/signup') {
@@ -94,7 +175,6 @@ async function handleRoute() {
 
     // Anonymous visitor viewing the portfolio directly
     hideAuth();
-    hideAdmin();
     showPortfolio();
     startVisitorTracking(null, path);
     startSmoothScroll();
@@ -123,15 +203,25 @@ async function handleRoute() {
   }
 
   if (path === '/admin') {
-    // Admin Route Check
+    stopSmoothScroll();
+    hideAuth();
+    hidePortfolio();
+
+    if (isCheckingAdmin) {
+      // Keep admin dashboard hidden and cleared while verifying latest user's claims
+      hideAdmin();
+      clearAdminUI(adminContainer);
+      showAdminPermissionLoading();
+      return;
+    }
+
     if (isUserAdmin) {
-      stopSmoothScroll();
       stopVisitorTracking({ endSession: true, reason: 'navigation' });
-      hideAuth();
-      hidePortfolio();
       showAdmin();
       loadAndRenderAdmin(adminContainer);
     } else {
+      hideAdmin();
+      clearAdminUI(adminContainer);
       console.warn('Unauthorized access to /admin. Redirecting to portfolio.');
       navigate('/', true);
     }
@@ -141,6 +231,7 @@ async function handleRoute() {
   // Default: Portfolio Homepage ('/' or any section anchor)
   hideAuth();
   hideAdmin();
+  clearAdminUI(adminContainer);
   showPortfolio();
   startVisitorTracking(currentUser, path);
   startSmoothScroll();
@@ -194,6 +285,7 @@ export function updateNavbarProfile() {
   const navActions = document.getElementById('navActions');
   if (!navActions) return;
 
+  const { currentUser, isUserAdmin, isCheckingAdmin } = authController.getState();
   let profileWrapper = document.getElementById('nav-user-profile');
   const signInBtn = document.getElementById('nav-signin-btn');
 
@@ -216,6 +308,7 @@ export function updateNavbarProfile() {
   const firstName = displayName.split(' ')[0];
   const photoURL = currentUser.photoURL;
   const isHttpsPhoto = typeof photoURL === 'string' && photoURL.startsWith('https://');
+  const showAdminEntry = Boolean(isUserAdmin && !isCheckingAdmin);
 
   const avatarMarkup = isHttpsPhoto
     ? `<img src="${escapeHtml(photoURL)}" alt="" class="nav-avatar" />`
@@ -234,7 +327,7 @@ export function updateNavbarProfile() {
         <div class="nav-profile-header-name">${escapeHtml(displayName)}</div>
         <div class="nav-profile-header-email">${escapeHtml(currentUser.email || '')}</div>
       </div>
-      ${isUserAdmin ? `
+      ${showAdminEntry ? `
         <button class="nav-dropdown-item" id="nav-dropdown-admin">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M12 20V10M18 20V4M6 20v-4"/>
@@ -271,6 +364,7 @@ export function updateNavbarProfile() {
 
   logoutBtn.addEventListener('click', async () => {
     dropdown.classList.remove('open');
+    authController.invalidateForSignOut();
     await stopVisitorTracking({ endSession: true, reason: 'sign-out' });
     await logoutUser();
     navigate('/login');
@@ -356,45 +450,14 @@ function initApp() {
     initAdminUI(adminContainer, navigate);
   }
 
-  // Listen to Firebase Auth state
-  subscribeToAuth(async (user) => {
-    currentUser = user;
-    if (user) {
-      isUserAdmin = await checkIsAdmin(user);
-      if (!signupInProgress) {
-        syncUserProfileOncePerSession(user).catch(err => {
-          console.warn('Sync profile notice:', err.message);
-        });
-      }
-    } else {
-      isUserAdmin = false;
-    }
-
-    if (!isInitialAuthResolved) {
-      isInitialAuthResolved = true;
-      const elapsed = Date.now() - appStartTime;
-      const remainingDelay = Math.max(0, MIN_LOADING_TIME - elapsed);
-
-      setTimeout(() => {
-        // Dismiss loading screen with smooth fade
-        if (loadingScreen) {
-          loadingScreen.classList.add('hidden');
-          setTimeout(() => {
-            loadingScreen.remove();
-          }, 500);
-        }
-      }, remainingDelay);
-    }
-
-    handleRoute();
+  // Listen to Firebase Auth state with race-condition protection
+  subscribeToAuth((user) => {
+    authController.handleAuthStateChange(user);
   });
 
   // Listen for custom profile update events (e.g. after signup displayName change)
   window.addEventListener('profile-updated', (e) => {
-    if (e.detail?.user) {
-      currentUser = e.detail.user;
-    }
-    updateNavbarProfile();
+    authController.updateCurrentUserProfile(e.detail?.user);
   });
 
   // Check if Firebase is configured

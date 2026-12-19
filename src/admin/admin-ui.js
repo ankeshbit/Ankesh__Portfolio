@@ -35,6 +35,17 @@ function createPaginationState(pageSize) {
 
 let usersState = createPaginationState(DEFAULT_USERS_PAGE_SIZE);
 let visitsState = createPaginationState(DEFAULT_VISITS_PAGE_SIZE);
+let dashboardLoadToken = 0;
+
+export function clearAdminUI(container) {
+  dashboardLoadToken++;
+  usersState = createPaginationState(DEFAULT_USERS_PAGE_SIZE);
+  visitsState = createPaginationState(DEFAULT_VISITS_PAGE_SIZE);
+  statsData = { totalVisitors: 0, newVisitors: 0, visitsToday: 0, returningVisitors: 0 };
+  if (container) {
+    container.innerHTML = '';
+  }
+}
 
 export function initAdminUI(containerEl, onNavigate) {
   navigateFn = onNavigate;
@@ -43,6 +54,7 @@ export function initAdminUI(containerEl, onNavigate) {
 export async function loadAndRenderAdmin(container) {
   if (!container) return;
 
+  const loadToken = ++dashboardLoadToken;
   usersState = createPaginationState(DEFAULT_USERS_PAGE_SIZE);
   visitsState = createPaginationState(DEFAULT_VISITS_PAGE_SIZE);
 
@@ -100,6 +112,8 @@ export async function loadAndRenderAdmin(container) {
       visitsPageSize: visitsState.pageSize
     });
 
+    if (loadToken !== dashboardLoadToken) return;
+
     statsData = data.stats;
 
     usersState.items = data.usersPage.items;
@@ -128,6 +142,7 @@ export async function loadAndRenderAdmin(container) {
 
     renderFullDashboard(container);
   } catch (error) {
+    if (loadToken !== dashboardLoadToken) return;
     console.error('Error loading admin visitor data:', error);
     renderErrorState(container, error?.message || 'Unable to load visitor analytics.');
   }
@@ -804,6 +819,7 @@ function bindHeaderButtons(container) {
   const logoutBtn = container.querySelector('#admin-logout-btn');
   if (logoutBtn) {
     logoutBtn.addEventListener('click', async () => {
+      clearAdminUI(container);
       await logoutUser();
       if (navigateFn) navigateFn('/login');
     });

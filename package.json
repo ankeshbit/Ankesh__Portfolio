@@ -13,7 +13,8 @@
     "test:rules": "firebase emulators:exec --only firestore \"node scripts/test-rules.mjs\"",
     "test:pagination": "firebase emulators:exec --only firestore \"node scripts/test-pagination.mjs\"",
     "test:visits-errors": "firebase emulators:exec --only firestore \"node scripts/test-visits-errors.mjs\"",
-    "test:sessions": "node scripts/test-session-lifecycle.mjs"
+    "test:sessions": "node scripts/test-session-lifecycle.mjs",
+    "test:auth-race": "node scripts/test-auth-race.mjs"
   },
   "bugs": {
     "url": "https://github.com/ankeshbit/Ankesh__Portfolio/issues"
