@@ -978,6 +978,90 @@
   font-size: 0.82rem;
 }
 
+/* Table Header & Pagination Controls */
+.admin-table-header {
+  padding: 16px 20px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-weight: 600;
+  font-size: 1.05rem;
+  color: var(--text-primary, #f0f2f8);
+}
+
+.admin-table-meta {
+  font-size: 0.82rem;
+  font-weight: 500;
+  color: var(--text-muted, #7082bf);
+}
+
+.admin-pagination-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px 20px;
+  border-top: 1px solid rgba(212, 168, 83, 0.15);
+  background: rgba(13, 19, 38, 0.55);
+}
+
+.admin-pagination-info {
+  font-size: 0.85rem;
+  color: var(--text-secondary, #a3b1d9);
+}
+
+.admin-pagination-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.admin-page-btn {
+  padding: 7px 14px;
+  font-size: 0.82rem;
+  border-radius: 8px;
+  border: 1px solid rgba(212, 168, 83, 0.35);
+  background: rgba(19, 27, 54, 0.85);
+  color: var(--gold-300, #ebd49e);
+  font-family: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease, transform 0.15s ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.admin-page-btn:hover:not(:disabled) {
+  background: rgba(212, 168, 83, 0.15);
+  border-color: var(--gold-400, #e0be76);
+  transform: translateY(-1px);
+}
+
+.admin-page-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.admin-table-error-banner {
+  margin: 12px 20px;
+  padding: 12px 16px;
+  border-radius: 10px;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(248, 113, 113, 0.35);
+  color: #fca5a5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 0.88rem;
+}
+
 /* Empty & Loading Table States */
 .table-state-box {
   padding: 48px 24px;
@@ -1018,6 +1102,16 @@
   .admin-filters {
     width: 100%;
     justify-content: space-between;
+  }
+
+  .admin-pagination-bar {
+    flex-direction: column;
+    align-items: stretch;
+    text-align: center;
+  }
+
+  .admin-pagination-controls {
+    justify-content: center;
   }
 }
 

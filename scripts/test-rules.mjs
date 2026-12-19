@@ -7,6 +7,11 @@ import {
   deleteDoc,
   collection,
   getDocs,
+  query,
+  orderBy,
+  limit,
+  startAfter,
+  where,
   serverTimestamp,
   increment,
   arrayUnion,
@@ -622,6 +627,61 @@ async function runTests() {
       if (allVisits.size < 3) {
         throw new Error(`Expected >= 3 visit docs for admin, got ${allVisits.size}`);
       }
+    });
+
+    console.log('\n[9. Admin Pagination & Count Queries Access Control]');
+    await test('POSITIVE: Admin can paginate users and visits with limit(), startAfter(), where(), and getCountFromServer()', async () => {
+      const page1Snap = await assertSucceeds(
+        getDocs(query(collection(adminDb, 'users'), orderBy('lastLoginAt', 'desc'), limit(1)))
+      );
+      if (page1Snap.docs.length !== 1) {
+        throw new Error(`Expected 1 user on page 1, got ${page1Snap.docs.length}`);
+      }
+      const page2Snap = await assertSucceeds(
+        getDocs(query(collection(adminDb, 'users'), orderBy('lastLoginAt', 'desc'), startAfter(page1Snap.docs[0]), limit(1)))
+      );
+      if (page2Snap.docs.length !== 1 || page2Snap.docs[0].id === page1Snap.docs[0].id) {
+        throw new Error('Expected distinct second user document when paginating with startAfter().');
+      }
+
+      const googleFiltered = await assertSucceeds(
+        getDocs(query(collection(adminDb, 'users'), where('provider', '==', 'google'), orderBy('lastLoginAt', 'desc'), limit(5)))
+      );
+      if (googleFiltered.empty) {
+        throw new Error('Expected at least 1 google user in filtered paginated query.');
+      }
+
+      const visitsPage1 = await assertSucceeds(
+        getDocs(query(collection(adminDb, 'visits'), orderBy('startedAt', 'desc'), limit(2)))
+      );
+      if (visitsPage1.docs.length !== 2) {
+        throw new Error(`Expected 2 visits on page 1, got ${visitsPage1.docs.length}`);
+      }
+      const visitsPage2 = await assertSucceeds(
+        getDocs(query(collection(adminDb, 'visits'), orderBy('startedAt', 'desc'), startAfter(visitsPage1.docs[1]), limit(2)))
+      );
+      if (visitsPage2.empty || visitsPage2.docs[0].id === visitsPage1.docs[1].id) {
+        throw new Error('Expected distinct subsequent visit record via startAfter().');
+      }
+
+      const visitCount = await assertSucceeds(getCountFromServer(collection(adminDb, 'visits')));
+      if (visitCount.data().count < 3) {
+        throw new Error(`Expected total visits count >= 3, got ${visitCount.data().count}`);
+      }
+    });
+
+    await test('NEGATIVE: Non-admin authenticated user cannot run paginated list or count queries on users or visits', async () => {
+      await assertFails(getDocs(query(collection(aliceDb, 'users'), orderBy('lastLoginAt', 'desc'), limit(5))));
+      await assertFails(getDocs(query(collection(aliceDb, 'visits'), orderBy('startedAt', 'desc'), limit(5))));
+      await assertFails(getCountFromServer(collection(aliceDb, 'users')));
+      await assertFails(getCountFromServer(collection(aliceDb, 'visits')));
+    });
+
+    await test('NEGATIVE: Unauthenticated visitor cannot run paginated list or count queries on users or visits', async () => {
+      await assertFails(getDocs(query(collection(unauthDb, 'users'), orderBy('lastLoginAt', 'desc'), limit(5))));
+      await assertFails(getDocs(query(collection(unauthDb, 'visits'), orderBy('startedAt', 'desc'), limit(5))));
+      await assertFails(getCountFromServer(collection(unauthDb, 'users')));
+      await assertFails(getCountFromServer(collection(unauthDb, 'visits')));
     });
 
   } finally {

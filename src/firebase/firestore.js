@@ -10,6 +10,7 @@ import {
   query,
   orderBy,
   limit,
+  startAfter,
   getDocs,
   arrayUnion,
   getCountFromServer,
@@ -313,68 +314,215 @@ export async function updateVisitActivity(visitId, activity) {
   }
 }
 
-/**
- * Fetch all visitors and visits for the Admin Dashboard
- */
-export async function getAdminVisitorData() {
+export const DEFAULT_USERS_PAGE_SIZE = 25;
+export const DEFAULT_VISITS_PAGE_SIZE = 25;
+const ALLOWED_PROVIDER_FILTERS = new Set(['google', 'github', 'email']);
+
+function resolveFirestoreDb(dbOverride) {
+  if (dbOverride) return dbOverride;
   if (!db || !isFirebaseConfigured()) {
     throw new Error('Firebase is not configured.');
   }
+  return db;
+}
 
-  const usersCol = collection(db, 'users');
-  const visitsCol = collection(db, 'visits');
+function normalizePageSize(pageSize, fallback) {
+  const parsed = Number(pageSize);
+  if (!Number.isFinite(parsed) || parsed < 1) return fallback;
+  return Math.min(Math.floor(parsed), 100);
+}
+
+/**
+ * Resolve admin sort key to Firestore [field, direction]
+ */
+export function resolveUsersSort(sortBy) {
+  switch (sortBy) {
+    case 'lastVisitAsc':
+      return ['lastLoginAt', 'asc'];
+    case 'loginCountDesc':
+      return ['loginCount', 'desc'];
+    case 'nameAsc':
+      return ['displayName', 'asc'];
+    case 'lastVisitDesc':
+    default:
+      return ['lastLoginAt', 'desc'];
+  }
+}
+
+async function getOptionalCount(targetQuery) {
+  try {
+    const snap = await getCountFromServer(targetQuery);
+    const count = snap?.data?.()?.count;
+    return Number.isFinite(count) ? count : null;
+  } catch (error) {
+    if (error?.code === 'permission-denied') {
+      throw error;
+    }
+    console.warn('Firestore count query unavailable:', error?.message || error);
+    return null;
+  }
+}
+
+function buildPaginatedResult(snap, pageSize, totalCount = null) {
+  const rawDocs = Array.isArray(snap?.docs) ? snap.docs : [];
+  const hasNext = rawDocs.length > pageSize;
+  const pageDocs = rawDocs.slice(0, pageSize);
+
+  const seenIds = new Set();
+  const items = [];
+  for (const docSnap of pageDocs) {
+    if (!docSnap || seenIds.has(docSnap.id)) continue;
+    seenIds.add(docSnap.id);
+    items.push({ id: docSnap.id, ...docSnap.data() });
+  }
+
+  const lastVisible = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
+
+  return {
+    items,
+    lastVisible,
+    hasNext,
+    pageSize,
+    totalCount
+  };
+}
+
+/**
+ * Fetch summary counters for the Admin Dashboard using server-side aggregation.
+ * Composite Index Notes:
+ * - Single-field filters below use Firestore's automatic single-field indexes.
+ */
+export async function getAdminDashboardStats(options = {}) {
+  const targetDb = resolveFirestoreDb(options.db);
+  const usersCol = collection(targetDb, 'users');
+  const visitsCol = collection(targetDb, 'visits');
 
   const now = new Date();
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
 
-  /**
-   * Note on Firestore Composite Indexes:
-   * The count queries below use single-field filters:
-   * - where('createdAt', '>=', Timestamp.fromDate(sevenDaysAgo))
-   * - where('loginCount', '>', 1)
-   * - where('startedAt', '>=', Timestamp.fromDate(startOfToday))
-   * These utilize Firestore's automatic single-field indexes without needing composite indexes.
-   * If any query combines multiple inequality filters or combines where() with an orderBy()
-   * on a different field, composite indexes would be required.
-   */
   const [
     totalUsersSnap,
     newUsersSnap,
     returningUsersSnap,
     visitsTodaySnap,
-    usersSnap,
-    visitsSnap
+    totalVisitsCount
   ] = await Promise.all([
     getCountFromServer(usersCol),
     getCountFromServer(query(usersCol, where('createdAt', '>=', Timestamp.fromDate(sevenDaysAgo)))),
     getCountFromServer(query(usersCol, where('loginCount', '>', 1))),
     getCountFromServer(query(visitsCol, where('startedAt', '>=', Timestamp.fromDate(startOfToday)))),
-    getDocs(query(usersCol, orderBy('lastLoginAt', 'desc'), limit(200))),
-    getDocs(query(visitsCol, orderBy('startedAt', 'desc'), limit(50))).catch(err => {
-      console.warn('Visits query notice:', err.message);
-      return { forEach: () => {} };
+    getOptionalCount(visitsCol)
+  ]);
+
+  return {
+    totalVisitors: totalUsersSnap.data().count,
+    newVisitors: newUsersSnap.data().count,
+    visitsToday: visitsTodaySnap.data().count,
+    returningVisitors: returningUsersSnap.data().count,
+    totalVisits: totalVisitsCount
+  };
+}
+
+/**
+ * Fetch one page of registered users using Firestore cursor pagination (limit + startAfter).
+ * Composite Index Notes:
+ * - Filtering by `provider` + ordering by `lastLoginAt` / `loginCount` / `displayName`
+ *   requires the composite indexes declared in `firestore.indexes.json`.
+ */
+export async function fetchPaginatedUsers(options = {}) {
+  const targetDb = resolveFirestoreDb(options.db);
+  const pageSize = normalizePageSize(options.pageSize, DEFAULT_USERS_PAGE_SIZE);
+  const cursor = options.cursor || null;
+  const provider = ALLOWED_PROVIDER_FILTERS.has(options.provider) ? options.provider : 'all';
+  const [sortField, sortDir] = resolveUsersSort(options.sortBy);
+  const includeTotal = Boolean(options.includeTotal);
+
+  const usersCol = collection(targetDb, 'users');
+  const baseConstraints = [];
+  if (provider !== 'all') {
+    baseConstraints.push(where('provider', '==', provider));
+  }
+
+  const queryConstraints = [
+    ...baseConstraints,
+    orderBy(sortField, sortDir)
+  ];
+  if (cursor) {
+    queryConstraints.push(startAfter(cursor));
+  }
+  queryConstraints.push(limit(pageSize + 1));
+
+  const usersQuery = query(usersCol, ...queryConstraints);
+  const countQuery = baseConstraints.length > 0 ? query(usersCol, ...baseConstraints) : usersCol;
+
+  const [snap, totalCount] = await Promise.all([
+    getDocs(usersQuery),
+    includeTotal ? getOptionalCount(countQuery) : Promise.resolve(null)
+  ]);
+
+  return buildPaginatedResult(snap, pageSize, totalCount);
+}
+
+/**
+ * Fetch one page of visit activity records using Firestore cursor pagination (limit + startAfter).
+ */
+export async function fetchPaginatedVisits(options = {}) {
+  const targetDb = resolveFirestoreDb(options.db);
+  const pageSize = normalizePageSize(options.pageSize, DEFAULT_VISITS_PAGE_SIZE);
+  const cursor = options.cursor || null;
+  const includeTotal = Boolean(options.includeTotal);
+
+  const visitsCol = collection(targetDb, 'visits');
+  const queryConstraints = [orderBy('startedAt', 'desc')];
+  if (cursor) {
+    queryConstraints.push(startAfter(cursor));
+  }
+  queryConstraints.push(limit(pageSize + 1));
+
+  const visitsQuery = query(visitsCol, ...queryConstraints);
+
+  const [snap, totalCount] = await Promise.all([
+    getDocs(visitsQuery),
+    includeTotal ? getOptionalCount(visitsCol) : Promise.resolve(null)
+  ]);
+
+  return buildPaginatedResult(snap, pageSize, totalCount);
+}
+
+/**
+ * Fetch initial dashboard stats and first pages of visitors and visits for the Admin Dashboard
+ */
+export async function getAdminVisitorData(options = {}) {
+  const targetDb = resolveFirestoreDb(options.db);
+  const hasProviderFilter = Boolean(options.provider && options.provider !== 'all');
+  const [stats, usersPage, visitsPage] = await Promise.all([
+    getAdminDashboardStats({ db: targetDb }),
+    fetchPaginatedUsers({
+      db: targetDb,
+      pageSize: options.usersPageSize,
+      provider: options.provider,
+      sortBy: options.sortBy,
+      includeTotal: hasProviderFilter
+    }),
+    fetchPaginatedVisits({
+      db: targetDb,
+      pageSize: options.visitsPageSize,
+      includeTotal: false
     })
   ]);
 
-  const visitors = [];
-  usersSnap.forEach(docSnap => {
-    visitors.push({ id: docSnap.id, ...docSnap.data() });
-  });
-
-  const visits = [];
-  visitsSnap.forEach(docSnap => {
-    visits.push({ id: docSnap.id, ...docSnap.data() });
-  });
-
   return {
-    visitors,
-    visits,
-    stats: {
-      totalVisitors: totalUsersSnap.data().count,
-      newVisitors: newUsersSnap.data().count,
-      visitsToday: visitsTodaySnap.data().count,
-      returningVisitors: returningUsersSnap.data().count
-    }
+    visitors: usersPage.items,
+    visits: visitsPage.items,
+    usersPage: {
+      ...usersPage,
+      totalCount: hasProviderFilter ? usersPage.totalCount : stats.totalVisitors
+    },
+    visitsPage: {
+      ...visitsPage,
+      totalCount: stats.totalVisits
+    },
+    stats
   };
 }

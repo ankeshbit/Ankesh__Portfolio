@@ -10,7 +10,8 @@
     "admin:grant": "node scripts/set-admin.js",
     "admin:check": "node scripts/set-admin.js --check",
     "admin:revoke": "node scripts/set-admin.js --revoke",
-    "test:rules": "firebase emulators:exec --only firestore \"node scripts/test-rules.mjs\""
+    "test:rules": "firebase emulators:exec --only firestore \"node scripts/test-rules.mjs\"",
+    "test:pagination": "firebase emulators:exec --only firestore \"node scripts/test-pagination.mjs\""
   },
   "bugs": {
     "url": "https://github.com/ankeshbit/Ankesh__Portfolio/issues"

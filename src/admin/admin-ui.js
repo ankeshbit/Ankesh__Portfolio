@@ -1,13 +1,36 @@
-import { getAdminVisitorData } from '../firebase/firestore.js';
+import {
+  getAdminVisitorData,
+  fetchPaginatedUsers,
+  fetchPaginatedVisits,
+  DEFAULT_USERS_PAGE_SIZE,
+  DEFAULT_VISITS_PAGE_SIZE
+} from '../firebase/firestore.js';
 import { logoutUser } from '../firebase/auth.js';
 
 let navigateFn = null;
-let visitorsData = [];
-let allVisits = [];
 let statsData = { totalVisitors: 0, newVisitors: 0, visitsToday: 0, returningVisitors: 0 };
 let currentFilter = 'all';
 let currentSort = 'lastVisitDesc';
 let searchQuery = '';
+
+function createPaginationState(pageSize) {
+  return {
+    items: [],
+    page: 1,
+    pageSize,
+    pageCursors: [null],
+    lastVisible: null,
+    hasNext: false,
+    totalCount: null,
+    isLoading: false,
+    error: null,
+    failedRequest: null,
+    requestToken: 0
+  };
+}
+
+let usersState = createPaginationState(DEFAULT_USERS_PAGE_SIZE);
+let visitsState = createPaginationState(DEFAULT_VISITS_PAGE_SIZE);
 
 export function initAdminUI(containerEl, onNavigate) {
   navigateFn = onNavigate;
@@ -16,12 +39,15 @@ export function initAdminUI(containerEl, onNavigate) {
 export async function loadAndRenderAdmin(container) {
   if (!container) return;
 
+  usersState = createPaginationState(DEFAULT_USERS_PAGE_SIZE);
+  visitsState = createPaginationState(DEFAULT_VISITS_PAGE_SIZE);
+
   // Render initial loading state
   container.innerHTML = `
     <div class="admin-header">
       <div class="admin-title-area">
         <h1>Visitor Analytics</h1>
-        <p>Real-time authenticated visitor tracking & engagement</p>
+        <p>Real-time authenticated visitor tracking &amp; engagement</p>
       </div>
       <div class="admin-actions">
         <button class="btn btn-outline btn-sm" id="admin-to-portfolio-btn">
@@ -63,29 +89,42 @@ export async function loadAndRenderAdmin(container) {
   bindHeaderButtons(container);
 
   try {
-    const data = await getAdminVisitorData();
-    visitorsData = data.visitors;
-    allVisits = data.visits;
+    const data = await getAdminVisitorData({
+      provider: currentFilter,
+      sortBy: currentSort,
+      usersPageSize: usersState.pageSize,
+      visitsPageSize: visitsState.pageSize
+    });
+
     statsData = data.stats;
+
+    usersState.items = data.usersPage.items;
+    usersState.lastVisible = data.usersPage.lastVisible;
+    usersState.hasNext = data.usersPage.hasNext;
+    usersState.totalCount = data.usersPage.totalCount;
+
+    visitsState.items = data.visitsPage.items;
+    visitsState.lastVisible = data.visitsPage.lastVisible;
+    visitsState.hasNext = data.visitsPage.hasNext;
+    visitsState.totalCount = data.visitsPage.totalCount;
+
     renderFullDashboard(container);
   } catch (error) {
     console.error('Error loading admin visitor data:', error);
-    renderErrorState(container, error.message);
+    renderErrorState(container, error?.message || 'Unable to load visitor analytics.');
   }
 }
 
 function renderFullDashboard(container) {
-  const filteredVisitors = filterAndSortVisitors(visitorsData);
-
   container.innerHTML = `
     <div class="admin-header">
       <div class="admin-title-area">
         <h1>Visitor Analytics</h1>
-        <p>Real-time authenticated visitor tracking & engagement</p>
+        <p>Real-time authenticated visitor tracking &amp; engagement</p>
       </div>
       <div class="admin-actions">
         <button class="btn btn-outline btn-sm" id="admin-to-portfolio-btn">
-          ← Back to Portfolio
+          &larr; Back to Portfolio
         </button>
         <button class="btn btn-primary btn-sm" id="admin-logout-btn">
           Sign Out
@@ -123,7 +162,7 @@ function renderFullDashboard(container) {
         <input 
           type="text" 
           id="admin-search-input" 
-          placeholder="Search by visitor name or email..." 
+          placeholder="Search current page by visitor name or email..." 
           value="${escapeHtml(searchQuery)}"
         />
       </div>
@@ -146,28 +185,287 @@ function renderFullDashboard(container) {
     </div>
 
     <!-- Visitors Table -->
-    <div class="admin-table-container">
-      <div style="padding: 16px 20px 8px; font-weight: 600; font-size: 1.05rem; color: var(--text-primary);">
-        Registered Visitors
+    <div class="admin-table-container" id="admin-users-section">
+      <div class="admin-table-header">
+        <span>Registered Visitors</span>
+        <span class="admin-table-meta" id="admin-users-meta"></span>
       </div>
-      <div class="admin-table-responsive">
-        ${renderVisitorTableContent(filteredVisitors)}
-      </div>
+      <div class="admin-table-responsive" id="admin-users-table-wrap"></div>
+      <div id="admin-users-pagination"></div>
     </div>
 
     <!-- Recent Visits Table -->
-    <div class="admin-table-container" style="margin-top: 24px;">
-      <div style="padding: 16px 20px 8px; font-weight: 600; font-size: 1.05rem; color: var(--text-primary);">
-        Recent Visits &amp; Activity
+    <div class="admin-table-container" id="admin-visits-section" style="margin-top: 24px;">
+      <div class="admin-table-header">
+        <span>Recent Visits &amp; Activity</span>
+        <span class="admin-table-meta" id="admin-visits-meta"></span>
       </div>
-      <div class="admin-table-responsive">
-        ${renderRecentVisitsTableContent(allVisits)}
-      </div>
+      <div class="admin-table-responsive" id="admin-visits-table-wrap"></div>
+      <div id="admin-visits-pagination"></div>
     </div>
   `;
 
+  renderUsersSection(container);
+  renderVisitsSection(container);
   bindHeaderButtons(container);
   bindControlEvents(container);
+}
+
+/**
+ * Format pagination status summary, including total count when available.
+ */
+export function formatPaginationInfo({
+  page,
+  pageSize,
+  itemCount,
+  totalCount,
+  isLoading = false,
+  filteredCount = null
+}) {
+  const safePage = Math.max(1, Number(page) || 1);
+  const safeSize = Math.max(1, Number(pageSize) || 25);
+  const safeItems = Math.max(0, Number(itemCount) || 0);
+  const hasTotal = typeof totalCount === 'number' && Number.isFinite(totalCount) && totalCount >= 0;
+
+  let summary;
+  if (hasTotal) {
+    const totalPages = Math.max(1, Math.ceil(totalCount / safeSize));
+    if (totalCount === 0) {
+      summary = 'Page 1 of 1 · 0 total records';
+    } else if (safeItems > 0) {
+      const start = (safePage - 1) * safeSize + 1;
+      const end = start + safeItems - 1;
+      summary = `Page ${safePage} of ${totalPages} · Showing ${start}–${end} of ${totalCount} total`;
+    } else {
+      summary = `Page ${safePage} of ${totalPages} · ${totalCount} total`;
+    }
+  } else if (safeItems > 0) {
+    summary = `Page ${safePage} · Showing ${safeItems} records`;
+  } else {
+    summary = `Page ${safePage} · 0 records`;
+  }
+
+  if (filteredCount !== null && filteredCount !== undefined) {
+    summary += ` (${filteredCount} match filter on page)`;
+  }
+
+  if (isLoading) {
+    summary += ' · Loading...';
+  }
+
+  return summary;
+}
+
+/**
+ * Render Next / Previous pagination footer for a table section.
+ */
+export function renderPaginationControls({
+  prefix,
+  label,
+  page,
+  pageSize,
+  itemCount,
+  totalCount,
+  hasNext,
+  isLoading = false,
+  filteredCount = null
+}) {
+  const safePage = Math.max(1, Number(page) || 1);
+  const prevDisabled = safePage <= 1 || isLoading ? 'disabled' : '';
+  const nextDisabled = !hasNext || isLoading ? 'disabled' : '';
+  const infoText = formatPaginationInfo({
+    page: safePage,
+    pageSize,
+    itemCount,
+    totalCount,
+    isLoading,
+    filteredCount
+  });
+
+  return `
+    <div class="admin-pagination-bar" data-pagination-prefix="${escapeHtml(prefix)}">
+      <div class="admin-pagination-info">${escapeHtml(infoText)}</div>
+      <div class="admin-pagination-controls">
+        <button
+          type="button"
+          class="admin-page-btn"
+          id="admin-${escapeHtml(prefix)}-prev-btn"
+          data-page-action="prev"
+          aria-label="Previous ${escapeHtml(label)} page"
+          ${prevDisabled}
+        >
+          &larr; Previous
+        </button>
+        <button
+          type="button"
+          class="admin-page-btn"
+          id="admin-${escapeHtml(prefix)}-next-btn"
+          data-page-action="next"
+          aria-label="Next ${escapeHtml(label)} page"
+          ${nextDisabled}
+        >
+          Next &rarr;
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+function renderSectionLoadingBox(message) {
+  return `
+    <div class="table-state-box">
+      <div class="spinner spinner-light" style="margin: 0 auto 12px; width: 24px; height: 24px; border-width: 3px;"></div>
+      <p>${escapeHtml(message)}</p>
+    </div>
+  `;
+}
+
+function renderSectionErrorBox(prefix, errorMsg) {
+  return `
+    <div class="admin-table-error-banner" role="alert">
+      <span>Unable to load page: ${escapeHtml(errorMsg)}</span>
+      <button type="button" class="admin-page-btn" id="admin-${escapeHtml(prefix)}-retry-btn" data-page-action="retry">
+        Retry
+      </button>
+    </div>
+  `;
+}
+
+function renderUsersSection(container) {
+  const tableWrap = container.querySelector('#admin-users-table-wrap');
+  const paginationWrap = container.querySelector('#admin-users-pagination');
+  const metaEl = container.querySelector('#admin-users-meta');
+  if (!tableWrap || !paginationWrap) return;
+
+  const hasSearch = Boolean(searchQuery.trim());
+  const displayedVisitors = filterVisitorsBySearch(usersState.items, searchQuery);
+
+  if (metaEl) {
+    metaEl.textContent = currentFilter === 'all'
+      ? `${usersState.pageSize} per page`
+      : `Filter: ${currentFilter} · ${usersState.pageSize} per page`;
+  }
+
+  if (usersState.isLoading) {
+    tableWrap.innerHTML = renderSectionLoadingBox('Loading registered visitors...');
+  } else if (usersState.error) {
+    tableWrap.innerHTML = renderSectionErrorBox('users', usersState.error);
+  } else {
+    tableWrap.innerHTML = renderVisitorTableContent(displayedVisitors);
+  }
+
+  paginationWrap.innerHTML = renderPaginationControls({
+    prefix: 'users',
+    label: 'registered visitors',
+    page: usersState.page,
+    pageSize: usersState.pageSize,
+    itemCount: usersState.items.length,
+    totalCount: usersState.totalCount,
+    hasNext: usersState.hasNext,
+    isLoading: usersState.isLoading,
+    filteredCount: hasSearch && !usersState.isLoading && !usersState.error ? displayedVisitors.length : null
+  });
+}
+
+function renderVisitsSection(container) {
+  const tableWrap = container.querySelector('#admin-visits-table-wrap');
+  const paginationWrap = container.querySelector('#admin-visits-pagination');
+  const metaEl = container.querySelector('#admin-visits-meta');
+  if (!tableWrap || !paginationWrap) return;
+
+  if (metaEl) {
+    metaEl.textContent = `${visitsState.pageSize} per page`;
+  }
+
+  if (visitsState.isLoading) {
+    tableWrap.innerHTML = renderSectionLoadingBox('Loading visit activity...');
+  } else if (visitsState.error) {
+    tableWrap.innerHTML = renderSectionErrorBox('visits', visitsState.error);
+  } else {
+    tableWrap.innerHTML = renderRecentVisitsTableContent(visitsState.items);
+  }
+
+  paginationWrap.innerHTML = renderPaginationControls({
+    prefix: 'visits',
+    label: 'recent visits',
+    page: visitsState.page,
+    pageSize: visitsState.pageSize,
+    itemCount: visitsState.items.length,
+    totalCount: visitsState.totalCount,
+    hasNext: visitsState.hasNext,
+    isLoading: visitsState.isLoading
+  });
+}
+
+async function loadTablePage({
+  container,
+  state,
+  targetPage,
+  cursor,
+  fetchPageFn,
+  renderSectionFn
+}) {
+  const token = ++state.requestToken;
+  state.isLoading = true;
+  state.error = null;
+  state.failedRequest = { targetPage, cursor };
+  renderSectionFn(container);
+
+  try {
+    const result = await fetchPageFn(cursor);
+    if (token !== state.requestToken) return;
+
+    state.items = result.items;
+    state.page = targetPage;
+    state.pageCursors[targetPage - 1] = cursor || null;
+    state.lastVisible = result.lastVisible;
+    state.hasNext = result.hasNext;
+    if (result.totalCount !== null && result.totalCount !== undefined) {
+      state.totalCount = result.totalCount;
+    }
+    state.failedRequest = null;
+  } catch (error) {
+    if (token !== state.requestToken) return;
+    console.error('Pagination query error:', error);
+    state.error = error?.message || 'Unable to load records from Firestore.';
+  } finally {
+    if (token === state.requestToken) {
+      state.isLoading = false;
+      renderSectionFn(container);
+    }
+  }
+}
+
+function loadUsersPage(container, targetPage, cursor, includeTotal = false) {
+  return loadTablePage({
+    container,
+    state: usersState,
+    targetPage,
+    cursor,
+    fetchPageFn: (pageCursor) => fetchPaginatedUsers({
+      pageSize: usersState.pageSize,
+      cursor: pageCursor,
+      provider: currentFilter,
+      sortBy: currentSort,
+      includeTotal
+    }),
+    renderSectionFn: renderUsersSection
+  });
+}
+
+function loadVisitsPage(container, targetPage, cursor, includeTotal = false) {
+  return loadTablePage({
+    container,
+    state: visitsState,
+    targetPage,
+    cursor,
+    fetchPageFn: (pageCursor) => fetchPaginatedVisits({
+      pageSize: visitsState.pageSize,
+      cursor: pageCursor,
+      includeTotal
+    }),
+    renderSectionFn: renderVisitsSection
+  });
 }
 
 export function renderRecentVisitsTableContent(visits) {
@@ -226,7 +524,7 @@ export function renderRecentVisitsTableContent(visits) {
 }
 
 export function renderVisitorTableContent(visitors) {
-  if (visitors.length === 0) {
+  if (!visitors || visitors.length === 0) {
     return `
       <div class="table-state-box">
         <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.5" style="margin: 0 auto; color: var(--text-muted);">
@@ -344,12 +642,38 @@ function bindHeaderButtons(container) {
   }
 }
 
+function bindSectionPagination(container, sectionSelector, state, loadPageFn) {
+  const sectionEl = container.querySelector(sectionSelector);
+  if (!sectionEl) return;
+
+  sectionEl.addEventListener('click', (e) => {
+    const actionBtn = e.target.closest('[data-page-action]');
+    if (!actionBtn || state.isLoading) return;
+
+    const action = actionBtn.getAttribute('data-page-action');
+    if (action === 'next') {
+      if (!state.hasNext || !state.lastVisible) return;
+      loadPageFn(container, state.page + 1, state.lastVisible, false);
+    } else if (action === 'prev') {
+      if (state.page <= 1) return;
+      const prevCursor = state.pageCursors[state.page - 2] || null;
+      loadPageFn(container, state.page - 1, prevCursor, false);
+    } else if (action === 'retry') {
+      const target = state.failedRequest || {
+        targetPage: state.page,
+        cursor: state.pageCursors[state.page - 1] || null
+      };
+      loadPageFn(container, target.targetPage, target.cursor, state.totalCount === null);
+    }
+  });
+}
+
 function bindControlEvents(container) {
   const searchInput = container.querySelector('#admin-search-input');
   if (searchInput) {
     searchInput.addEventListener('input', (e) => {
       searchQuery = e.target.value;
-      updateTableOnly(container);
+      renderUsersSection(container);
     });
   }
 
@@ -357,7 +681,12 @@ function bindControlEvents(container) {
   if (providerFilter) {
     providerFilter.addEventListener('change', (e) => {
       currentFilter = e.target.value;
-      updateTableOnly(container);
+      usersState.page = 1;
+      usersState.pageCursors = [null];
+      usersState.lastVisible = null;
+      usersState.hasNext = false;
+      usersState.totalCount = null;
+      loadUsersPage(container, 1, null, true);
     });
   }
 
@@ -365,57 +694,30 @@ function bindControlEvents(container) {
   if (sortSelect) {
     sortSelect.addEventListener('change', (e) => {
       currentSort = e.target.value;
-      updateTableOnly(container);
+      usersState.page = 1;
+      usersState.pageCursors = [null];
+      usersState.lastVisible = null;
+      usersState.hasNext = false;
+      loadUsersPage(container, 1, null, false);
     });
   }
+
+  bindSectionPagination(container, '#admin-users-section', usersState, loadUsersPage);
+  bindSectionPagination(container, '#admin-visits-section', visitsState, loadVisitsPage);
 }
 
-function updateTableOnly(container) {
-  const tableWrapper = container.querySelector('.admin-table-responsive');
-  if (!tableWrapper) return;
-  const filtered = filterAndSortVisitors(visitorsData);
-  tableWrapper.innerHTML = renderVisitorTableContent(filtered);
-}
+/**
+ * Filter current page of visitors by search query (name or email).
+ */
+export function filterVisitorsBySearch(visitors, queryText) {
+  const list = Array.isArray(visitors) ? visitors : [];
+  const trimmed = typeof queryText === 'string' ? queryText.toLowerCase().trim() : '';
+  if (!trimmed) return list;
 
-function filterAndSortVisitors(visitors) {
-  let result = [...visitors];
-
-  // Search filter
-  if (searchQuery.trim()) {
-    const q = searchQuery.toLowerCase().trim();
-    result = result.filter(v => 
-      (v.displayName && v.displayName.toLowerCase().includes(q)) ||
-      (v.email && v.email.toLowerCase().includes(q))
-    );
-  }
-
-  // Provider filter
-  if (currentFilter !== 'all') {
-    result = result.filter(v => (v.provider || 'email') === currentFilter);
-  }
-
-  // Sorting
-  result.sort((a, b) => {
-    if (currentSort === 'lastVisitDesc') {
-      const timeA = a.lastLoginAt?.toMillis ? a.lastLoginAt.toMillis() : 0;
-      const timeB = b.lastLoginAt?.toMillis ? b.lastLoginAt.toMillis() : 0;
-      return timeB - timeA;
-    }
-    if (currentSort === 'lastVisitAsc') {
-      const timeA = a.lastLoginAt?.toMillis ? a.lastLoginAt.toMillis() : 0;
-      const timeB = b.lastLoginAt?.toMillis ? b.lastLoginAt.toMillis() : 0;
-      return timeA - timeB;
-    }
-    if (currentSort === 'loginCountDesc') {
-      return (b.loginCount || 1) - (a.loginCount || 1);
-    }
-    if (currentSort === 'nameAsc') {
-      return (a.displayName || '').localeCompare(b.displayName || '');
-    }
-    return 0;
-  });
-
-  return result;
+  return list.filter(v =>
+    (v.displayName && v.displayName.toLowerCase().includes(trimmed)) ||
+    (v.email && v.email.toLowerCase().includes(trimmed))
+  );
 }
 
 function formatRelativeTime(timestamp) {
@@ -432,7 +734,7 @@ function formatRelativeTime(timestamp) {
   const diffDays = Math.floor(diffHours / 24);
   if (diffDays === 1) return 'Yesterday';
   if (diffDays < 7) return `${diffDays} days ago`;
-  
+
   const d = new Date(ms);
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
