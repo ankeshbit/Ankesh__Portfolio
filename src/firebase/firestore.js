@@ -349,6 +349,78 @@ export function resolveUsersSort(sortBy) {
   }
 }
 
+export class FirestoreServiceError extends Error {
+  constructor({ kind, code, userMessage, operation }) {
+    super(userMessage);
+    this.name = 'FirestoreServiceError';
+    this.kind = kind;
+    this.code = code;
+    this.userMessage = userMessage;
+    this.operation = operation;
+  }
+}
+
+/**
+ * Classify Firestore errors into structured, non-sensitive error categories.
+ */
+export function classifyFirestoreError(error, entityLabel = 'records', operation = 'query') {
+  if (error instanceof FirestoreServiceError) {
+    return error;
+  }
+
+  const rawCode = String(error?.code || '').toLowerCase();
+  const rawMessage = String(error?.message || '');
+  const lowerMsg = rawMessage.toLowerCase();
+
+  let kind = 'unexpected-error';
+  let code = rawCode || 'unknown';
+  let userMessage = `Unexpected error while loading ${entityLabel}. Please try again.`;
+
+  if (
+    rawCode === 'permission-denied' ||
+    rawCode === 'unauthenticated' ||
+    lowerMsg.includes('permission_denied') ||
+    lowerMsg.includes('insufficient permissions')
+  ) {
+    kind = 'permission-denied';
+    code = rawCode || 'permission-denied';
+    userMessage = `Access denied: You do not have permission to view ${entityLabel}.`;
+  } else if (
+    rawCode === 'failed-precondition' ||
+    rawCode === 'invalid-argument' ||
+    /\bindex\b/.test(lowerMsg) ||
+    lowerMsg.includes('requires an index')
+  ) {
+    kind = 'missing-index';
+    code = rawCode || 'failed-precondition';
+    userMessage = `Unable to query ${entityLabel}: a required Firestore index is missing or invalid.`;
+  } else if (
+    rawCode === 'unavailable' ||
+    rawCode === 'deadline-exceeded' ||
+    rawCode === 'aborted' ||
+    rawCode === 'network-request-failed' ||
+    (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+    /network|offline|failed to fetch|could not reach|timed out|timeout|unavailable/i.test(rawMessage)
+  ) {
+    kind = 'network-error';
+    code = rawCode || 'unavailable';
+    userMessage = `Network error while loading ${entityLabel}. Please check your connection and try again.`;
+  }
+
+  return new FirestoreServiceError({ kind, code, userMessage, operation });
+}
+
+function logFirestoreError(operation, classifiedError, rawError) {
+  const safeDetail = typeof rawError?.message === 'string'
+    ? rawError.message.replace(/https?:\/\/\S+/gi, '[redacted-url]').substring(0, 180)
+    : 'Unknown error';
+  console.error(`[Firestore:${operation}]`, {
+    kind: classifiedError.kind,
+    code: classifiedError.code,
+    detail: safeDetail
+  });
+}
+
 async function getOptionalCount(targetQuery) {
   try {
     const snap = await getCountFromServer(targetQuery);
@@ -358,7 +430,7 @@ async function getOptionalCount(targetQuery) {
     if (error?.code === 'permission-denied') {
       throw error;
     }
-    console.warn('Firestore count query unavailable:', error?.message || error);
+    console.warn('Firestore count query unavailable:', error?.code || 'unknown');
     return null;
   }
 }
@@ -388,6 +460,36 @@ function buildPaginatedResult(snap, pageSize, totalCount = null) {
 }
 
 /**
+ * Fetch visit summary counters independently so visit failures do not break user metrics.
+ */
+export async function getAdminVisitsStats(options = {}) {
+  const targetDb = resolveFirestoreDb(options.db);
+  const visitsCol = collection(targetDb, 'visits');
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+
+  try {
+    const [visitsTodaySnap, totalVisitsCount] = await Promise.all([
+      getCountFromServer(query(visitsCol, where('startedAt', '>=', Timestamp.fromDate(startOfToday)))),
+      getOptionalCount(visitsCol)
+    ]);
+    return {
+      visitsToday: visitsTodaySnap.data().count,
+      totalVisits: totalVisitsCount,
+      visitsStatsError: null
+    };
+  } catch (error) {
+    const classified = classifyFirestoreError(error, 'visit statistics', 'getAdminVisitsStats');
+    logFirestoreError('getAdminVisitsStats', classified, error);
+    return {
+      visitsToday: null,
+      totalVisits: null,
+      visitsStatsError: classified
+    };
+  }
+}
+
+/**
  * Fetch summary counters for the Admin Dashboard using server-side aggregation.
  * Composite Index Notes:
  * - Single-field filters below use Firestore's automatic single-field indexes.
@@ -395,32 +497,33 @@ function buildPaginatedResult(snap, pageSize, totalCount = null) {
 export async function getAdminDashboardStats(options = {}) {
   const targetDb = resolveFirestoreDb(options.db);
   const usersCol = collection(targetDb, 'users');
-  const visitsCol = collection(targetDb, 'visits');
 
   const now = new Date();
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
 
-  const [
-    totalUsersSnap,
-    newUsersSnap,
-    returningUsersSnap,
-    visitsTodaySnap,
-    totalVisitsCount
-  ] = await Promise.all([
-    getCountFromServer(usersCol),
-    getCountFromServer(query(usersCol, where('createdAt', '>=', Timestamp.fromDate(sevenDaysAgo)))),
-    getCountFromServer(query(usersCol, where('loginCount', '>', 1))),
-    getCountFromServer(query(visitsCol, where('startedAt', '>=', Timestamp.fromDate(startOfToday)))),
-    getOptionalCount(visitsCol)
-  ]);
+  let userCounts;
+  try {
+    userCounts = await Promise.all([
+      getCountFromServer(usersCol),
+      getCountFromServer(query(usersCol, where('createdAt', '>=', Timestamp.fromDate(sevenDaysAgo)))),
+      getCountFromServer(query(usersCol, where('loginCount', '>', 1)))
+    ]);
+  } catch (error) {
+    const classified = classifyFirestoreError(error, 'visitor statistics', 'getAdminDashboardStats');
+    logFirestoreError('getAdminDashboardStats', classified, error);
+    throw classified;
+  }
+
+  const [totalUsersSnap, newUsersSnap, returningUsersSnap] = userCounts;
+  const visitsStats = await getAdminVisitsStats({ db: targetDb });
 
   return {
     totalVisitors: totalUsersSnap.data().count,
     newVisitors: newUsersSnap.data().count,
-    visitsToday: visitsTodaySnap.data().count,
+    visitsToday: visitsStats.visitsToday,
     returningVisitors: returningUsersSnap.data().count,
-    totalVisits: totalVisitsCount
+    totalVisits: visitsStats.totalVisits,
+    visitsStatsError: visitsStats.visitsStatsError
   };
 }
 
@@ -456,16 +559,23 @@ export async function fetchPaginatedUsers(options = {}) {
   const usersQuery = query(usersCol, ...queryConstraints);
   const countQuery = baseConstraints.length > 0 ? query(usersCol, ...baseConstraints) : usersCol;
 
-  const [snap, totalCount] = await Promise.all([
-    getDocs(usersQuery),
-    includeTotal ? getOptionalCount(countQuery) : Promise.resolve(null)
-  ]);
+  try {
+    const [snap, totalCount] = await Promise.all([
+      getDocs(usersQuery),
+      includeTotal ? getOptionalCount(countQuery) : Promise.resolve(null)
+    ]);
 
-  return buildPaginatedResult(snap, pageSize, totalCount);
+    return buildPaginatedResult(snap, pageSize, totalCount);
+  } catch (error) {
+    const classified = classifyFirestoreError(error, 'visitor records', 'fetchPaginatedUsers');
+    logFirestoreError('fetchPaginatedUsers', classified, error);
+    throw classified;
+  }
 }
 
 /**
  * Fetch one page of visit activity records using Firestore cursor pagination (limit + startAfter).
+ * Propagates classified FirestoreServiceError instances instead of suppressing failures.
  */
 export async function fetchPaginatedVisits(options = {}) {
   const targetDb = resolveFirestoreDb(options.db);
@@ -482,47 +592,75 @@ export async function fetchPaginatedVisits(options = {}) {
 
   const visitsQuery = query(visitsCol, ...queryConstraints);
 
-  const [snap, totalCount] = await Promise.all([
-    getDocs(visitsQuery),
-    includeTotal ? getOptionalCount(visitsCol) : Promise.resolve(null)
-  ]);
+  try {
+    const [snap, totalCount] = await Promise.all([
+      getDocs(visitsQuery),
+      includeTotal ? getOptionalCount(visitsCol) : Promise.resolve(null)
+    ]);
 
-  return buildPaginatedResult(snap, pageSize, totalCount);
+    return buildPaginatedResult(snap, pageSize, totalCount);
+  } catch (error) {
+    const classified = classifyFirestoreError(error, 'visit records', 'fetchPaginatedVisits');
+    logFirestoreError('fetchPaginatedVisits', classified, error);
+    throw classified;
+  }
 }
 
 /**
- * Fetch initial dashboard stats and first pages of visitors and visits for the Admin Dashboard
+ * Fetch initial dashboard stats and first pages of visitors and visits for the Admin Dashboard.
+ * Visit-query failures are isolated so the users table and dashboard remain operational.
  */
 export async function getAdminVisitorData(options = {}) {
   const targetDb = resolveFirestoreDb(options.db);
   const hasProviderFilter = Boolean(options.provider && options.provider !== 'all');
-  const [stats, usersPage, visitsPage] = await Promise.all([
-    getAdminDashboardStats({ db: targetDb }),
-    fetchPaginatedUsers({
+  const fetchStats = options.fetchStatsFn || getAdminDashboardStats;
+  const fetchUsers = options.fetchUsersFn || fetchPaginatedUsers;
+  const fetchVisits = options.fetchVisitsFn || fetchPaginatedVisits;
+
+  const [statsOutcome, usersOutcome, visitsOutcome] = await Promise.allSettled([
+    fetchStats({ db: targetDb }),
+    fetchUsers({
       db: targetDb,
       pageSize: options.usersPageSize,
       provider: options.provider,
       sortBy: options.sortBy,
       includeTotal: hasProviderFilter
     }),
-    fetchPaginatedVisits({
+    fetchVisits({
       db: targetDb,
       pageSize: options.visitsPageSize,
       includeTotal: false
     })
   ]);
 
+  if (statsOutcome.status === 'rejected') {
+    throw statsOutcome.reason;
+  }
+  if (usersOutcome.status === 'rejected') {
+    throw usersOutcome.reason;
+  }
+
+  const stats = statsOutcome.value;
+  const usersPage = usersOutcome.value;
+  const visitsPage = visitsOutcome.status === 'fulfilled' ? visitsOutcome.value : null;
+  const visitsError = visitsOutcome.status === 'rejected'
+    ? classifyFirestoreError(visitsOutcome.reason, 'visit records', 'getAdminVisitorData')
+    : null;
+
   return {
     visitors: usersPage.items,
-    visits: visitsPage.items,
+    visits: visitsPage ? visitsPage.items : null,
     usersPage: {
       ...usersPage,
       totalCount: hasProviderFilter ? usersPage.totalCount : stats.totalVisitors
     },
-    visitsPage: {
-      ...visitsPage,
-      totalCount: stats.totalVisits
-    },
+    visitsPage: visitsPage
+      ? {
+          ...visitsPage,
+          totalCount: stats.totalVisits
+        }
+      : null,
+    visitsError,
     stats
   };
 }

@@ -1,5 +1,6 @@
 import {
   getAdminVisitorData,
+  getAdminVisitsStats,
   fetchPaginatedUsers,
   fetchPaginatedVisits,
   DEFAULT_USERS_PAGE_SIZE,
@@ -22,6 +23,7 @@ function createPaginationState(pageSize) {
     lastVisible: null,
     hasNext: false,
     totalCount: null,
+    hasLoadedOnce: false,
     isLoading: false,
     error: null,
     failedRequest: null,
@@ -99,14 +101,28 @@ export async function loadAndRenderAdmin(container) {
     statsData = data.stats;
 
     usersState.items = data.usersPage.items;
+    usersState.hasLoadedOnce = true;
     usersState.lastVisible = data.usersPage.lastVisible;
     usersState.hasNext = data.usersPage.hasNext;
     usersState.totalCount = data.usersPage.totalCount;
 
-    visitsState.items = data.visitsPage.items;
-    visitsState.lastVisible = data.visitsPage.lastVisible;
-    visitsState.hasNext = data.visitsPage.hasNext;
-    visitsState.totalCount = data.visitsPage.totalCount;
+    if (data.visitsError || !data.visitsPage) {
+      visitsState.items = [];
+      visitsState.hasLoadedOnce = false;
+      visitsState.lastVisible = null;
+      visitsState.hasNext = false;
+      visitsState.totalCount = data.stats?.totalVisits ?? null;
+      visitsState.error = data.visitsError || { kind: 'unexpected-error', message: 'Unable to load visit records.' };
+      visitsState.failedRequest = { targetPage: 1, cursor: null };
+    } else {
+      visitsState.items = data.visitsPage.items;
+      visitsState.hasLoadedOnce = true;
+      visitsState.lastVisible = data.visitsPage.lastVisible;
+      visitsState.hasNext = data.visitsPage.hasNext;
+      visitsState.totalCount = data.visitsPage.totalCount;
+      visitsState.error = null;
+      visitsState.failedRequest = null;
+    }
 
     renderFullDashboard(container);
   } catch (error) {
@@ -144,7 +160,7 @@ function renderFullDashboard(container) {
       </div>
       <div class="admin-stat-card">
         <div class="admin-stat-label">Visits Today</div>
-        <div class="admin-stat-val">${statsData.visitsToday}</div>
+        <div class="admin-stat-val" id="admin-visits-today-val">${statsData.visitsToday ?? '—'}</div>
       </div>
       <div class="admin-stat-card">
         <div class="admin-stat-label">Returning Visitors</div>
@@ -220,6 +236,7 @@ export function formatPaginationInfo({
   itemCount,
   totalCount,
   isLoading = false,
+  hasError = false,
   filteredCount = null
 }) {
   const safePage = Math.max(1, Number(page) || 1);
@@ -228,7 +245,9 @@ export function formatPaginationInfo({
   const hasTotal = typeof totalCount === 'number' && Number.isFinite(totalCount) && totalCount >= 0;
 
   let summary;
-  if (hasTotal) {
+  if (hasError && safeItems === 0) {
+    summary = `Page ${safePage} · Unavailable due to error`;
+  } else if (hasTotal) {
     const totalPages = Math.max(1, Math.ceil(totalCount / safeSize));
     if (totalCount === 0) {
       summary = 'Page 1 of 1 · 0 total records';
@@ -268,6 +287,7 @@ export function renderPaginationControls({
   totalCount,
   hasNext,
   isLoading = false,
+  hasError = false,
   filteredCount = null
 }) {
   const safePage = Math.max(1, Number(page) || 1);
@@ -279,6 +299,7 @@ export function renderPaginationControls({
     itemCount,
     totalCount,
     isLoading,
+    hasError,
     filteredCount
   });
 
@@ -320,15 +341,68 @@ function renderSectionLoadingBox(message) {
   `;
 }
 
-function renderSectionErrorBox(prefix, errorMsg) {
+function getErrorCategoryMeta(error) {
+  const kind = typeof error === 'object' && error !== null ? error.kind : null;
+  const message = typeof error === 'string'
+    ? error
+    : (error?.userMessage || error?.message || 'Unable to load records from Firestore.');
+
+  switch (kind) {
+    case 'permission-denied':
+      return { label: 'Permission Denied', message };
+    case 'network-error':
+      return { label: 'Network Error', message };
+    case 'missing-index':
+      return { label: 'Index Required', message };
+    default:
+      return { label: 'Query Error', message };
+  }
+}
+
+function renderSectionErrorBanner(prefix, error) {
+  const { label, message } = getErrorCategoryMeta(error);
   return `
     <div class="admin-table-error-banner" role="alert">
-      <span>Unable to load page: ${escapeHtml(errorMsg)}</span>
+      <div class="admin-error-content">
+        <span class="admin-error-badge">${escapeHtml(label)}</span>
+        <span>${escapeHtml(message)}</span>
+      </div>
       <button type="button" class="admin-page-btn" id="admin-${escapeHtml(prefix)}-retry-btn" data-page-action="retry">
         Retry
       </button>
     </div>
   `;
+}
+
+function renderSectionErrorState(prefix, error) {
+  const { label, message } = getErrorCategoryMeta(error);
+  return `
+    <div class="table-state-box admin-table-error-state" role="alert">
+      <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.8" style="margin: 0 auto 10px; color: #f87171;">
+        <circle cx="12" cy="12" r="10"></circle>
+        <line x1="12" y1="8" x2="12" y2="12"></line>
+        <line x1="12" y1="16" x2="12.01" y2="16"></line>
+      </svg>
+      <div style="margin-bottom: 8px;"><span class="admin-error-badge">${escapeHtml(label)}</span></div>
+      <p style="color: #fca5a5; margin-bottom: 16px;">${escapeHtml(message)}</p>
+      <button type="button" class="admin-page-btn" id="admin-${escapeHtml(prefix)}-retry-btn" data-page-action="retry">
+        Retry
+      </button>
+    </div>
+  `;
+}
+
+export function renderVisitsSectionBody({ items = [], isLoading = false, error = null, hasLoadedOnce = false } = {}) {
+  if (isLoading) {
+    return renderSectionLoadingBox('Loading visit activity...');
+  }
+  if (error) {
+    if (hasLoadedOnce && Array.isArray(items) && items.length > 0) {
+      return `${renderSectionErrorBanner('visits', error)}${renderRecentVisitsTableContent(items)}`;
+    }
+    return renderSectionErrorState('visits', error);
+  }
+  return renderRecentVisitsTableContent(items);
 }
 
 function renderUsersSection(container) {
@@ -349,7 +423,11 @@ function renderUsersSection(container) {
   if (usersState.isLoading) {
     tableWrap.innerHTML = renderSectionLoadingBox('Loading registered visitors...');
   } else if (usersState.error) {
-    tableWrap.innerHTML = renderSectionErrorBox('users', usersState.error);
+    if (usersState.hasLoadedOnce && usersState.items.length > 0) {
+      tableWrap.innerHTML = `${renderSectionErrorBanner('users', usersState.error)}${renderVisitorTableContent(displayedVisitors)}`;
+    } else {
+      tableWrap.innerHTML = renderSectionErrorState('users', usersState.error);
+    }
   } else {
     tableWrap.innerHTML = renderVisitorTableContent(displayedVisitors);
   }
@@ -363,6 +441,7 @@ function renderUsersSection(container) {
     totalCount: usersState.totalCount,
     hasNext: usersState.hasNext,
     isLoading: usersState.isLoading,
+    hasError: Boolean(usersState.error),
     filteredCount: hasSearch && !usersState.isLoading && !usersState.error ? displayedVisitors.length : null
   });
 }
@@ -377,13 +456,7 @@ function renderVisitsSection(container) {
     metaEl.textContent = `${visitsState.pageSize} per page`;
   }
 
-  if (visitsState.isLoading) {
-    tableWrap.innerHTML = renderSectionLoadingBox('Loading visit activity...');
-  } else if (visitsState.error) {
-    tableWrap.innerHTML = renderSectionErrorBox('visits', visitsState.error);
-  } else {
-    tableWrap.innerHTML = renderRecentVisitsTableContent(visitsState.items);
-  }
+  tableWrap.innerHTML = renderVisitsSectionBody(visitsState);
 
   paginationWrap.innerHTML = renderPaginationControls({
     prefix: 'visits',
@@ -393,7 +466,8 @@ function renderVisitsSection(container) {
     itemCount: visitsState.items.length,
     totalCount: visitsState.totalCount,
     hasNext: visitsState.hasNext,
-    isLoading: visitsState.isLoading
+    isLoading: visitsState.isLoading,
+    hasError: Boolean(visitsState.error)
   });
 }
 
@@ -403,7 +477,8 @@ async function loadTablePage({
   targetPage,
   cursor,
   fetchPageFn,
-  renderSectionFn
+  renderSectionFn,
+  onSuccess = null
 }) {
   const token = ++state.requestToken;
   state.isLoading = true;
@@ -416,6 +491,7 @@ async function loadTablePage({
     if (token !== state.requestToken) return;
 
     state.items = result.items;
+    state.hasLoadedOnce = true;
     state.page = targetPage;
     state.pageCursors[targetPage - 1] = cursor || null;
     state.lastVisible = result.lastVisible;
@@ -424,10 +500,13 @@ async function loadTablePage({
       state.totalCount = result.totalCount;
     }
     state.failedRequest = null;
+    if (onSuccess) {
+      await onSuccess();
+    }
   } catch (error) {
     if (token !== state.requestToken) return;
-    console.error('Pagination query error:', error);
-    state.error = error?.message || 'Unable to load records from Firestore.';
+    console.error('Pagination query error:', { kind: error?.kind || 'unexpected-error', code: error?.code || 'unknown' });
+    state.error = error;
   } finally {
     if (token === state.requestToken) {
       state.isLoading = false;
@@ -464,7 +543,22 @@ function loadVisitsPage(container, targetPage, cursor, includeTotal = false) {
       cursor: pageCursor,
       includeTotal
     }),
-    renderSectionFn: renderVisitsSection
+    renderSectionFn: renderVisitsSection,
+    onSuccess: async () => {
+      if (statsData.visitsToday === null || statsData.visitsToday === undefined) {
+        const visitsStats = await getAdminVisitsStats();
+        if (visitsStats.visitsToday !== null) {
+          statsData.visitsToday = visitsStats.visitsToday;
+          const visitsTodayEl = container.querySelector('#admin-visits-today-val');
+          if (visitsTodayEl) {
+            visitsTodayEl.textContent = String(visitsStats.visitsToday);
+          }
+        }
+        if (visitsState.totalCount === null && visitsStats.totalVisits !== null) {
+          visitsState.totalCount = visitsStats.totalVisits;
+        }
+      }
+    }
   });
 }
 
