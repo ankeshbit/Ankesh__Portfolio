@@ -956,6 +956,35 @@ void main() {
   if (closeIsmartCertBtn) closeIsmartCertBtn.addEventListener('click', closeIsmartCert);
   if (ismartCertModalBackdrop) ismartCertModalBackdrop.addEventListener('click', closeIsmartCert);
 
+  /* ─────────────────────────────────────────────
+     CERTIFICATE MODAL — Smart India Hackathon (SIH 2026)
+     ───────────────────────────────────────────── */
+  const sihCertModal = document.getElementById('sihCertModal');
+  const openSIHCertBtn = document.getElementById('openSIHCertModal');
+  const closeSIHCertBtn = document.getElementById('closeSIHCertModal');
+  const sihCertModalBackdrop = document.getElementById('sihCertModalBackdrop');
+
+  function openSIHCert() {
+    if (sihCertModal) {
+      sihCertModal.classList.add('open');
+      lockScroll();
+    }
+  }
+
+  function closeSIHCert() {
+    if (sihCertModal) {
+      sihCertModal.classList.remove('open');
+      unlockScroll();
+    }
+  }
+
+  if (openSIHCertBtn) {
+    openSIHCertBtn.addEventListener('click', openSIHCert);
+    openSIHCertBtn.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') openSIHCert(); });
+  }
+  if (closeSIHCertBtn) closeSIHCertBtn.addEventListener('click', closeSIHCert);
+  if (sihCertModalBackdrop) sihCertModalBackdrop.addEventListener('click', closeSIHCert);
+
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
       if (certModal && certModal.classList.contains('open')) closeCert();
@@ -963,6 +992,7 @@ void main() {
       if (alfidoCertModal && alfidoCertModal.classList.contains('open')) closeAlfidoCert();
       if (tcsPhotoModal && tcsPhotoModal.classList.contains('open')) closeTCSPhoto();
       if (ismartCertModal && ismartCertModal.classList.contains('open')) closeIsmartCert();
+      if (sihCertModal && sihCertModal.classList.contains('open')) closeSIHCert();
     }
   });
 
